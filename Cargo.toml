@@ -9,15 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap       = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
-eframe     = {
-  version          = "0.36.2",
-  default-features = false,
-  features         = [
-    "wayland",
-    "wgpu",
-    "x11",
-  ]
-}
+eframe     = { version = "0.37.0", default-features = false, features = ["clipboard", "wayland", "wgpu", "x11"] }
 fontconfig = { version = "0.11", default-features = false, features = ["dlopen"] }
 rayon      = "1"
 serde      = { version = "1", features = ["derive"] }

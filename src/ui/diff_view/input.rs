@@ -47,6 +47,7 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                     delta,
                     phase,
                     modifiers,
+                    ..
                 } = event
                 {
                     let scaled = match unit {

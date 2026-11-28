@@ -12,7 +12,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) -> bool {
     let success_green = egui::Color32::from_rgb(0x73, 0xC9, 0x91);
     let mut close_app = false;
 
-    let modal = egui::Modal::new(egui::Id::new("review_complete_modal"))
+    let modal = egui::Modal::new(egui::Id::unique("review_complete_modal"))
         .backdrop_color(egui::Color32::from_black_alpha(150))
         .frame(
             egui::Frame::popup(&ctx.global_style())

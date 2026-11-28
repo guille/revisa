@@ -347,6 +347,9 @@ pub struct AppState {
     pub ppi_stable_frames: u8,
     /// Last observed native pixels-per-point (used to detect DPI changes).
     pub last_ppi: f32,
+    /// Salt for the sidebar's id; bumped on DPI changes so egui drops its
+    /// persisted width, which was computed in the old scale's points.
+    pub sidebar_generation: u32,
     /// Directories excluded from the UI (relative path prefixes).
     pub excluded_dirs: Vec<std::path::PathBuf>,
     /// Per-file exclusion bitset (indexed by file_pairs index). Rebuilt on exclusion change.
@@ -441,6 +444,7 @@ impl AppState {
             picker_open: false,
             ppi_stable_frames: 0,
             last_ppi: 0.0,
+            sidebar_generation: 0,
             excluded_dirs: Vec::new(),
             excluded_files: vec![false; file_pairs_len],
             cached_visible_count: file_pairs_len,

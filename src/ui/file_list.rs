@@ -229,7 +229,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         // Right-click context menu. At most one popup can be
                         // open, so only build it when opening or already open.
                         let row_secondary = secondary_clicked && hit(row_rect, interact_pos);
-                        let popup_id = ui.id().with(("dir_ctx", dir_path));
+                        let popup_id = ui.scope_id().with(("dir_ctx", dir_path));
                         if row_secondary || egui::Popup::is_id_open(ui.ctx(), popup_id) {
                             let set_cmd = row_secondary.then_some(egui::SetOpenCommand::Bool(true));
                             egui::Popup::new(popup_id, ui.ctx().clone(), row_rect, ui.layer_id())

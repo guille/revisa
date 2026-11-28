@@ -33,7 +33,7 @@ pub fn show(ctx: &egui::Context, open: &mut bool, keybinds: &KeybindSettings, nf
 
     let entries = keybinds.help_entries(nf);
 
-    let modal = egui::Modal::new(egui::Id::new("help_overlay"))
+    let modal = egui::Modal::new(egui::Id::unique("help_overlay"))
         .backdrop_color(egui::Color32::from_black_alpha(SCRIM_ALPHA))
         .frame(
             egui::Frame::popup(&ctx.global_style()).fill(egui::Color32::from_rgb(0x25, 0x25, 0x26)),

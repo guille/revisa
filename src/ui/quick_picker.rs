@@ -263,7 +263,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
 
     // Draw semi-transparent scrim backdrop.
     let screen_rect = ctx.content_rect();
-    egui::Area::new(egui::Id::new("picker_scrim"))
+    egui::Area::new(egui::Id::unique("picker_scrim"))
         .anchor(egui::Align2::LEFT_TOP, [0.0, 0.0])
         .order(egui::Order::Middle)
         .show(ctx, |ui| {
@@ -278,7 +278,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
     picker.needs_sizing_pass = false;
     let prev_query = picker.query.clone();
 
-    egui::Area::new(egui::Id::new("quick_picker"))
+    egui::Area::new(egui::Id::unique("quick_picker"))
         .anchor(egui::Align2::CENTER_TOP, [0.0, 80.0])
         .order(egui::Order::Foreground)
         .sizing_pass(sizing_pass)
@@ -346,7 +346,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
                     // a min_height, preventing the Area from caching a stale smaller size.
                     let min_h = picker.prev_content_height.min(list_max_height);
 
-                    let scroll_id = ui.id().with("picker_scroll");
+                    let scroll_id = ui.scope_id().with("picker_scroll");
                     let scroll_output = egui::ScrollArea::vertical()
                         .id_salt(scroll_id)
                         .max_height(list_max_height)
@@ -367,7 +367,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
                                     .filter(|p| *p != std::path::Path::new(""))
                                     .map(|p| format!("{}/", p.display()));
 
-                                let row_id = ui.id().with(("picker_row", vis_idx));
+                                let row_id = ui.scope_id().with(("picker_row", vis_idx));
 
                                 // Check if this row was hovered last frame using egui memory.
                                 let was_hovered = ui.ctx().memory(|mem| {

@@ -418,11 +418,11 @@ impl eframe::App for RevisaApp {
     ///
     /// We track consecutive frames with a stable ppi value.  The `ui()` method
     /// skips rendering (painting only `bg_app`) until ppi has been stable for
-    /// `PPI_STABLE_THRESHOLD` frames.  On ppi changes we also clear persisted
-    /// `PanelState` so panels re-layout from defaults at the correct size.
+    /// `PPI_STABLE_THRESHOLD` frames.  On ppi changes we also give the sidebar
+    /// a fresh id so it re-layouts from its default size at the correct scale.
     fn raw_input_hook(
         &mut self,
-        ctx: &eframe::egui::Context,
+        _ctx: &eframe::egui::Context,
         raw_input: &mut eframe::egui::RawInput,
     ) {
         let ppi = raw_input
@@ -435,14 +435,7 @@ impl eframe::App for RevisaApp {
                 self.state.ppi_stable_frames = 0;
                 // Shaped galleys embed glyph metrics for the old scale.
                 self.state.galley_cache.borrow_mut().clear();
-                ctx.data_mut(|d| {
-                    d.remove::<eframe::egui::containers::panel::PanelState>(eframe::egui::Id::new(
-                        "file_list",
-                    ));
-                    d.remove::<eframe::egui::containers::panel::PanelState>(eframe::egui::Id::new(
-                        "status_bar",
-                    ));
-                });
+                self.state.sidebar_generation = self.state.sidebar_generation.wrapping_add(1);
             }
             Some(_) => {
                 self.state.ppi_stable_frames = self.state.ppi_stable_frames.saturating_add(1);
@@ -601,7 +594,7 @@ impl eframe::App for RevisaApp {
         self.state.picker_open = self.picker.is_open();
 
         if self.state.sidebar_visible {
-            egui::Panel::left("file_list")
+            egui::Panel::left(("file_list", self.state.sidebar_generation))
                 .default_size(sidebar_default)
                 .min_size(ui::file_list::SIDEBAR_MIN_WIDTH)
                 .max_size(sidebar_max)
