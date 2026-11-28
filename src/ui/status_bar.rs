@@ -51,7 +51,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
     let total_rows_cached =
         state
             .diff_cache
-            .get(&state.selected_file)
+            .get(&state.selected_file())
             .map(|d| match state.diff_mode {
                 DiffMode::SideBySide => d.fold_state.total_view_rows(),
                 DiffMode::Unified => d
@@ -60,7 +60,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
                     .unwrap_or(d.fold_state.total_view_rows()),
             });
     let hunk_key = (
-        state.selected_file,
+        state.selected_file(),
         state.scroll_row(),
         state.diff_mode,
         vp_rows,
@@ -80,7 +80,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
     }
 
     // Inline diff stats.
-    if let Some(stat) = state.diff_stats.get(state.selected_file).copied().flatten()
+    if let Some(stat) = state
+        .diff_stats
+        .get(state.selected_file())
+        .copied()
+        .flatten()
         && (stat.added > 0 || stat.deleted > 0)
     {
         ns_label(ui, egui::RichText::new(" · ").color(muted).size(font_size));
@@ -109,13 +113,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
 
     // File position and review progress (rebuilt on selection/review changes).
     let file_key = (
-        state.selected_file,
+        state.selected_file(),
         state.cached_visible_count,
         state.cached_reviewed_count,
     );
     if state.status_bar_cache.file_key != Some(file_key) {
         let file_total = state.cached_visible_count;
-        let file_num = (0..=state.selected_file)
+        let file_num = (0..=state.selected_file())
             .filter(|&i| !state.is_file_excluded(i))
             .count();
         let reviewed_pct = if file_total > 0 {
@@ -225,7 +229,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
 /// Compute the "Hunk i/n" label for the current scroll position.
 /// Costs two fold-segment walks plus hunk scans — callers cache the result.
 fn hunk_label(state: &AppState, vp_rows: usize) -> String {
-    let Some(diff_data) = state.diff_cache.get(&state.selected_file) else {
+    let Some(diff_data) = state.diff_cache.get(&state.selected_file()) else {
         return String::new();
     };
     let total_hunks = diff_data.hunks.len();

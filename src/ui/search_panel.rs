@@ -178,7 +178,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         );
                     }
 
-                    let is_selected = group.file_idx == state.selected_file;
+                    let is_selected = group.file_idx == state.selected_file();
                     let file_color = if is_selected {
                         egui::Color32::WHITE
                     } else {
@@ -374,11 +374,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
 
 /// Navigate to a search match: switch file if needed, unfold, scroll.
 pub fn navigate_to_match(state: &mut AppState, m: &crate::domain::search::SearchMatch) {
-    if m.file_index != state.selected_file {
+    if m.file_index != state.selected_file() {
         state.select_file(m.file_index);
     }
 
-    let idx = state.selected_file;
+    let idx = state.selected_file();
     if state.diff_cache.contains_key(&idx) {
         expose_and_center(state, idx, m.data_row);
     } else {
@@ -395,7 +395,7 @@ pub fn apply_pending_search_nav(state: &mut AppState) {
     let Some((idx, data_row)) = state.scroll.pending_search_nav else {
         return;
     };
-    if idx != state.selected_file {
+    if idx != state.selected_file() {
         // User navigated elsewhere while the diff was computing.
         state.scroll.pending_search_nav = None;
         return;

@@ -140,7 +140,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     ui.separator();
     ui.add_space(4.0);
 
-    let selected = state.selected_file;
+    let selected = state.selected_file();
     let nf = state.settings.behavior.use_nerdfont_icons;
 
     // Use cached flat tree.

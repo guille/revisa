@@ -285,8 +285,9 @@ type ForceComputeResult = (FileDiffData, Option<DiffStat>);
 pub struct AppState {
     pub file_pairs: Vec<FilePair>,
     pub review_state: ReviewState,
-    /// Index into `file_pairs` of the currently selected file.
-    pub selected_file: usize,
+    /// Index into `file_pairs` of the currently selected file. Private so every
+    /// switch goes through a method that keeps the search highlights in sync.
+    selected_file: usize,
     /// Scroll position and momentum.
     pub scroll: ScrollState,
     /// Cached diff data per file (by index into file_pairs).
@@ -987,13 +988,25 @@ impl AppState {
     }
 
     /// Select a file by index. Resets scroll position.
+    pub fn selected_file(&self) -> usize {
+        self.selected_file
+    }
+
+    /// Select a file from the top, scrolling the sidebar to it.
     pub fn select_file(&mut self, idx: usize) {
         if idx < self.file_pairs.len() {
-            self.selected_file = idx;
-            self.scroll.y = 0.0;
-            self.scroll.vy = 0.0;
-            self.scroll.x = 0.0;
+            self.show_file_at(idx, 0.0, 0.0);
             self.sidebar_scroll_to_selected = true;
+        }
+    }
+
+    /// Show a file at the given scroll position.
+    pub fn show_file_at(&mut self, idx: usize, scroll_y: f32, scroll_x: f32) {
+        if idx < self.file_pairs.len() {
+            self.selected_file = idx;
+            self.scroll.y = scroll_y;
+            self.scroll.vy = 0.0;
+            self.scroll.x = scroll_x;
             self.search.rebuild_render_map(idx);
         }
     }
@@ -1722,6 +1735,28 @@ mod tests {
         assert_eq!(s.selected_file, 2);
         assert_eq!(s.scroll.y, 0.0);
         assert_eq!(s.scroll.x, 0.0);
+    }
+
+    #[test]
+    fn switching_file_shows_its_search_matches() {
+        use crate::domain::search::{MatchSide, SearchMatch};
+        let mut s = make_state(&["a.rs", "b.rs"]);
+        let at = |file_index, data_row| SearchMatch {
+            file_index,
+            data_row,
+            side: MatchSide::Right,
+            byte_range: 0..1,
+        };
+        s.search.query = "x".into();
+        s.search.apply_background_results(
+            "x".into(),
+            [(0, vec![at(0, 7)]), (1, vec![at(1, 3)])].into(),
+            0,
+        );
+
+        s.show_file_at(1, 0.0, 0.0);
+        assert!(s.search.render_map().contains_key(&3));
+        assert!(!s.search.render_map().contains_key(&7));
     }
 
     #[test]

@@ -180,7 +180,7 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
     state.galley_cache.borrow_mut().begin_frame();
 
     // If diff data isn't cached yet, show a loading indicator but still handle file navigation.
-    if !state.diff_cache.contains_key(&state.selected_file) {
+    if !state.diff_cache.contains_key(&state.selected_file()) {
         if handle_input_enabled {
             input::handle_input(&ctx, state, 0);
         }
@@ -198,7 +198,7 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
     // This MUST happen before handle_input, which calls resolve_unified_view_row (requires offsets).
     let total_rows = state
         .diff_cache
-        .get_mut(&state.selected_file)
+        .get_mut(&state.selected_file())
         .expect("selected_file always present in diff_cache")
         .total_view_rows_for_mode(diff_mode);
     // Handle keyboard and scroll input (may change selected_file).
@@ -213,7 +213,7 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
     input::apply_momentum(&ctx, state, total_rows);
 
     // Re-check: if selected file changed during input handling and diff isn't ready, bail to loading.
-    if !state.diff_cache.contains_key(&state.selected_file) {
+    if !state.diff_cache.contains_key(&state.selected_file()) {
         show_loading_spinner(ui);
         ctx.request_repaint();
         return;
@@ -221,11 +221,11 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
     // Re-compute total_rows for the potentially new selected file.
     let total_rows = state
         .diff_cache
-        .get_mut(&state.selected_file)
+        .get_mut(&state.selected_file())
         .expect("selected file always present in diff_cache")
         .total_view_rows_for_mode(diff_mode);
 
-    let selected = state.selected_file;
+    let selected = state.selected_file();
 
     let resp = egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(state.diff_view_ctx.gutter_bg))
@@ -421,7 +421,7 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
 /// Apply a deferred goto-line request if the diff data just became available.
 fn apply_pending_goto_line(state: &mut AppState) {
     if let Some(line) = state.scroll.pending_goto_line.take() {
-        let selected = state.selected_file;
+        let selected = state.selected_file();
         if let Some(diff_data) = state.diff_cache.get_mut(&selected) {
             let data_idx = diff_data
                 .line_to_data_row(line)

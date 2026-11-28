@@ -585,24 +585,15 @@ impl eframe::App for RevisaApp {
 
         // Skip interactive actions when help or picker is active.
         if !self.state.help_open {
-            if toggle_picker
-                && let Some(orig) = self.picker.toggle(
-                    self.state.selected_file,
-                    self.state.scroll.y,
-                    self.state.scroll.x,
-                )
-            {
-                // Picker closed via toggle — restore original file and scroll.
-                self.state.selected_file = orig;
-                self.state.scroll.y = self.picker.saved_scroll_y();
-                self.state.scroll.x = self.picker.saved_scroll_x();
+            if toggle_picker {
+                if self.picker.is_open() {
+                    self.picker.cancel(&mut self.state);
+                } else {
+                    self.picker.open(&self.state);
+                }
             }
             if goto_line && !self.picker.is_open() {
-                self.picker.open_goto_line(
-                    self.state.selected_file,
-                    self.state.scroll.y,
-                    self.state.scroll.x,
-                );
+                self.picker.open_goto_line(&self.state);
             }
             if toggle_sidebar && !self.picker.is_open() {
                 self.state.sidebar_visible.toggle();
@@ -610,11 +601,7 @@ impl eframe::App for RevisaApp {
             // Deferred picker open from header icon click.
             if self.state.pending_open_picker && !self.picker.is_open() {
                 self.state.pending_open_picker = false;
-                self.picker.toggle(
-                    self.state.selected_file,
-                    self.state.scroll.y,
-                    self.state.scroll.x,
-                );
+                self.picker.open(&self.state);
             }
         }
 

@@ -180,7 +180,7 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                 }
 
                 if kb.next_hunk.matches_strict(*key, *modifiers) {
-                    if let Some(diff_data) = state.diff_cache.get(&state.selected_file) {
+                    if let Some(diff_data) = state.diff_cache.get(&state.selected_file()) {
                         let current_data_row = diff_data
                             .fold_state
                             .view_row_to_data_row_for_mode(state.scroll_row(), state.diff_mode);
@@ -196,7 +196,7 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                         }
                     }
                 } else if kb.prev_hunk.matches_strict(*key, *modifiers) {
-                    if let Some(diff_data) = state.diff_cache.get(&state.selected_file) {
+                    if let Some(diff_data) = state.diff_cache.get(&state.selected_file()) {
                         let current_data_row = diff_data
                             .fold_state
                             .view_row_to_data_row_for_mode(state.scroll_row(), state.diff_mode);
@@ -224,17 +224,17 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                 } else if kb.prev_file.matches_strict(*key, *modifiers) {
                     state.select_prev_file();
                 } else if kb.fold_all.matches_strict(*key, *modifiers) {
-                    if let Some(diff_data) = state.diff_cache.get_mut(&state.selected_file) {
+                    if let Some(diff_data) = state.diff_cache.get_mut(&state.selected_file()) {
                         diff_data.fold_state.fold_all();
                     }
                 } else if kb.unfold_all.matches_strict(*key, *modifiers) {
-                    if let Some(diff_data) = state.diff_cache.get_mut(&state.selected_file) {
+                    if let Some(diff_data) = state.diff_cache.get_mut(&state.selected_file()) {
                         diff_data.fold_state.unfold_all();
                     }
                 } else if kb.open_in_editor.matches_strict(*key, *modifiers) {
                     state.open_in_editor();
                 } else if kb.copy_path.matches_strict(*key, *modifiers) {
-                    let path = state.file_pairs[state.selected_file]
+                    let path = state.file_pairs[state.selected_file()]
                         .relative_path
                         .to_string_lossy()
                         .to_string();
@@ -299,7 +299,7 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
             return None;
         }
         let view_row = state.scroll_row() + (relative_y / line_height) as usize;
-        let diff_data = state.diff_cache.get(&state.selected_file)?;
+        let diff_data = state.diff_cache.get(&state.selected_file())?;
         let total = match state.diff_mode {
             DiffMode::SideBySide => diff_data.fold_state.total_view_rows(),
             DiffMode::Unified => diff_data
@@ -325,7 +325,7 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
         // Record anchor for scroll stability.
         let anchor_view = state.scroll_row();
         let sub_pixel = state.scroll.y % line_height;
-        let anchor_data = state.diff_cache.get(&state.selected_file).and_then(|d| {
+        let anchor_data = state.diff_cache.get(&state.selected_file()).and_then(|d| {
             let resolved = match state.diff_mode {
                 DiffMode::SideBySide => d.fold_state.resolve_view_row(anchor_view),
                 DiffMode::Unified => d.fold_state.resolve_unified_view_row(anchor_view).0,
@@ -336,7 +336,7 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
             }
         });
 
-        if let Some(diff_data) = state.diff_cache.get_mut(&state.selected_file) {
+        if let Some(diff_data) = state.diff_cache.get_mut(&state.selected_file()) {
             // For single-row folds (small hidden region), expand fully.
             let is_small = diff_data.fold_state.segments().iter().any(|s| {
                 matches!(s, Segment::Fold { fold_id: fid, hidden_count, show_expand_up: true, show_expand_down: false, .. }
@@ -356,7 +356,7 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
 
         // Restore scroll position.
         if let Some(new_view) = anchor_data.and_then(|data_idx| {
-            state.diff_cache.get(&state.selected_file).and_then(|d| {
+            state.diff_cache.get(&state.selected_file()).and_then(|d| {
                 d.fold_state
                     .data_to_view_row_for_mode(data_idx, state.diff_mode)
             })

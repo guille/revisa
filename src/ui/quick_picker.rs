@@ -21,15 +21,19 @@ pub struct QuickPicker {
     needs_sizing_pass: bool,
     /// Actual scroll area content height from the previous frame.
     prev_content_height: f32,
-    /// The file that was selected before the picker opened (for restore on Escape).
-    original_file: Option<usize>,
-    /// Saved scroll state for restore on cancel.
-    original_scroll_y: f32,
-    original_scroll_x: f32,
+    /// What was shown before the picker opened, restored on cancel.
+    original: Option<OriginalView>,
     /// Cached filtered results: (index into cached_names, score, matched positions).
     cached_filtered: Vec<(usize, i64, Vec<usize>)>,
     /// Query string from when cached_filtered was last computed.
     cached_filter_query: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+struct OriginalView {
+    file: usize,
+    scroll_y: f32,
+    scroll_x: f32,
 }
 
 impl QuickPicker {
@@ -42,41 +46,52 @@ impl QuickPicker {
             scroll_to_selected: false,
             needs_sizing_pass: false,
             prev_content_height: 0.0,
-            original_file: None,
-            original_scroll_y: 0.0,
-            original_scroll_x: 0.0,
+            original: None,
             cached_filtered: Vec::new(),
             cached_filter_query: None,
         }
     }
 
-    /// Returns the file that was selected when the picker opened, when closing it.
-    pub fn toggle(&mut self, current_file: usize, scroll_y: f32, scroll_x: f32) -> Option<usize> {
-        if self.open {
-            let orig = self.original_file;
-            self.close();
-            orig
-        } else {
-            self.open_with(String::new(), current_file, scroll_y, scroll_x);
-            None
+    pub fn open(&mut self, state: &AppState) {
+        if !self.open {
+            self.open_with(String::new(), state);
         }
     }
 
     /// Open the picker with ":" pre-filled for goto-line mode.
-    pub fn open_goto_line(&mut self, current_file: usize, scroll_y: f32, scroll_x: f32) {
+    pub fn open_goto_line(&mut self, state: &AppState) {
         if !self.open {
-            self.open_with(":".to_string(), current_file, scroll_y, scroll_x);
+            self.open_with(":".to_string(), state);
         }
     }
 
-    fn open_with(&mut self, query: String, current_file: usize, scroll_y: f32, scroll_x: f32) {
+    fn open_with(&mut self, query: String, state: &AppState) {
         self.close();
         self.open = true;
         self.query = query;
         self.needs_sizing_pass = true;
-        self.original_file = Some(current_file);
-        self.original_scroll_y = scroll_y;
-        self.original_scroll_x = scroll_x;
+        self.original = Some(OriginalView {
+            file: state.selected_file(),
+            scroll_y: state.scroll.y,
+            scroll_x: state.scroll.x,
+        });
+    }
+
+    /// Close the picker and restore what was shown before it opened.
+    pub fn cancel(&mut self, state: &mut AppState) {
+        if let Some(o) = self.original {
+            state.show_file_at(o.file, o.scroll_y, o.scroll_x);
+        }
+        self.close();
+    }
+
+    /// Show `file` the way picking it would: the original file keeps its
+    /// scroll position, any other starts from the top.
+    fn show(&self, state: &mut AppState, file: usize) {
+        match self.original {
+            Some(o) if o.file == file => state.show_file_at(file, o.scroll_y, o.scroll_x),
+            _ => state.show_file_at(file, 0.0, 0.0),
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -90,17 +105,7 @@ impl QuickPicker {
         self.cached_names.clear();
         self.cached_filtered.clear();
         self.cached_filter_query = None;
-        self.original_file = None;
-    }
-
-    /// Saved scroll Y from before the picker opened.
-    pub fn saved_scroll_y(&self) -> f32 {
-        self.original_scroll_y
-    }
-
-    /// Saved scroll X from before the picker opened.
-    pub fn saved_scroll_x(&self) -> f32 {
-        self.original_scroll_x
+        self.original = None;
     }
 }
 
@@ -122,7 +127,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
         // Filtered results index into the names, so they're stale now.
         picker.cached_filter_query = None;
         // Start with the current file highlighted.
-        if let Some(orig) = picker.original_file
+        if let Some(orig) = picker.original.map(|o| o.file)
             && let Some(pos) = picker.cached_names.iter().position(|(i, _, _)| *i == orig)
         {
             picker.selected_idx = pos;
@@ -225,19 +230,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
     });
 
     if cancelled {
-        // Restore original file selection and scroll position.
-        if let Some(orig) = picker.original_file {
-            state.selected_file = orig;
-            state.scroll.y = picker.original_scroll_y;
-            state.scroll.x = picker.original_scroll_x;
-            state.scroll.vy = 0.0;
-        }
-        picker.close();
+        picker.cancel(state);
         return true;
     }
     if confirmed {
         if let Some(idx) = chosen_file {
-            state.select_file(idx);
+            picker.show(state, idx);
+            state.sidebar_scroll_to_selected = true;
         }
         // Goto line: navigate to the target line number.
         if let Some(line) = chosen_line {
@@ -247,13 +246,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
         return true;
     }
 
-    // Live preview: switch to highlighted file without resetting scroll.
+    // Live preview: switch to the highlighted file.
     // Don't force diff computation — let the background thread handle it.
     // The diff view will show a loading indicator if not cached yet.
     if let Some((names_idx, _, _)) = filtered.get(picker.selected_idx) {
         let file_idx = file_names[*names_idx].0;
-        if state.selected_file != file_idx {
-            state.selected_file = file_idx;
+        if state.selected_file() != file_idx {
+            picker.show(state, file_idx);
         }
     }
 
@@ -699,7 +698,7 @@ fn parse_goto_line(query: &str) -> (&str, Option<usize>) {
 /// Navigate to a specific 1-based line number in the current file.
 /// Expands folds if needed and scrolls to the target line.
 fn goto_line_in_current_file(state: &mut AppState, line: usize) {
-    let selected = state.selected_file;
+    let selected = state.selected_file();
     let Some(diff_data) = state.diff_cache.get_mut(&selected) else {
         // Diff not ready yet — defer the goto until the background thread delivers it.
         state.scroll.pending_goto_line = Some(line);
