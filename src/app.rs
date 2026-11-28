@@ -149,19 +149,6 @@ pub struct FileDiffData {
 }
 
 impl FileDiffData {
-    /// Ensure unified offsets are computed and return total view rows for the given mode.
-    pub fn total_view_rows_for_mode(&mut self, mode: DiffMode) -> usize {
-        self.fold_state
-            .total_view_rows_for_mode(mode, &self.aligned_rows)
-    }
-
-    /// Ensure unified offsets are computed if the mode requires it.
-    pub fn ensure_unified_offsets_if_needed(&mut self, mode: DiffMode) {
-        if mode == DiffMode::Unified {
-            self.fold_state.ensure_unified_offsets(&self.aligned_rows);
-        }
-    }
-
     /// Find the data-row index for a given 1-based line number on the new (right) side.
     /// Falls back to old (left) side if the file has no new lines (e.g., deleted file).
     /// Returns None if the line number is out of range.
@@ -221,7 +208,7 @@ impl FileDiffData {
             styles: vec![],
             too_large_message: Some(msg.to_string()),
             binary: false,
-            fold_state: FoldState::new(0, &[], fold_ctx, fold_exp, fold_rh),
+            fold_state: FoldState::new(&[], &[], fold_ctx, fold_exp, fold_rh),
         }
     }
 
@@ -236,7 +223,7 @@ impl FileDiffData {
             styles: vec![],
             too_large_message: None,
             binary: true,
-            fold_state: FoldState::new(0, &[], fold_ctx, fold_exp, fold_rh),
+            fold_state: FoldState::new(&[], &[], fold_ctx, fold_exp, fold_rh),
         }
     }
 }
@@ -941,26 +928,14 @@ impl AppState {
     /// None when the diff isn't available yet or the file has no new-side lines.
     fn editor_target_line(&self) -> Option<usize> {
         let diff_data = self.diff_cache.get(&self.selected_file)?;
-        // Unified row mapping panics without computed offsets; fall back to
-        // side-by-side for files that have not been rendered in unified mode yet.
-        let effective_mode = match self.diff_mode {
-            DiffMode::Unified if diff_data.fold_state.unified_offsets_ref().is_some() => {
-                DiffMode::Unified
-            }
-            _ => DiffMode::SideBySide,
-        };
-        let total_view_rows = match effective_mode {
-            DiffMode::SideBySide => diff_data.fold_state.total_view_rows(),
-            DiffMode::Unified => diff_data
-                .fold_state
-                .total_view_rows_unified_cached()
-                .unwrap_or_else(|| diff_data.fold_state.total_view_rows()),
-        };
+        let total_view_rows = diff_data
+            .fold_state
+            .total_view_rows_for_mode(self.diff_mode);
         let line_at = |view_row| {
             diff_data.data_row_to_line(
                 diff_data
                     .fold_state
-                    .view_row_to_data_row_for_mode(view_row, effective_mode),
+                    .view_row_to_data_row_for_mode(view_row, self.diff_mode),
             )
         };
 
@@ -1043,11 +1018,10 @@ impl AppState {
         self.diff_mode = new_mode;
         // Scroll preservation needs the diff data; skip it while the file is
         // still computing (mode toggle is global, so it still applies).
-        if let Some(diff_data) = self.diff_cache.get_mut(&self.selected_file) {
+        if let Some(diff_data) = self.diff_cache.get(&self.selected_file) {
             let data_row = diff_data
                 .fold_state
                 .view_row_to_data_row_for_mode(scroll_row, old_mode);
-            diff_data.ensure_unified_offsets_if_needed(new_mode);
             let new_view_row = diff_data
                 .fold_state
                 .data_to_view_row_for_mode(data_row, new_mode)
@@ -1389,7 +1363,7 @@ pub fn compute_diff_from_contents_with_diff(
         }
     }
 
-    let fold_state = FoldState::new(aligned_rows.len(), &hunks, fold_ctx, fold_exp, fold_rh);
+    let fold_state = FoldState::new(&aligned_rows, &hunks, fold_ctx, fold_exp, fold_rh);
 
     FileDiffData {
         old_lines: Arc::new(old_lines),
@@ -1488,12 +1462,11 @@ mod tests {
     }
 
     fn make_diff_data_with_hunks(rows: Vec<AlignedRow>, hunks: Vec<Hunk>) -> FileDiffData {
-        let n = rows.len();
         FileDiffData {
             old_lines: Arc::new(LineIndex::empty()),
             new_lines: Arc::new(LineIndex::empty()),
+            fold_state: FoldState::new(&rows, &hunks, 3, 20, 2),
             aligned_rows: Arc::new(rows),
-            fold_state: FoldState::new(n, &hunks, 3, 20, 2),
             hunks,
             left_styled: crate::highlight::StyledRows::default(),
             right_styled: crate::highlight::StyledRows::default(),
@@ -1906,7 +1879,7 @@ mod tests {
                 styles: vec![],
                 too_large_message: None,
                 binary: false,
-                fold_state: crate::domain::fold::FoldState::new(0, &[], 3, 5, 20),
+                fold_state: crate::domain::fold::FoldState::new(&[], &[], 3, 5, 20),
             },
         );
         assert!(s.diff_cache.contains_key(&0));

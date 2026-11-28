@@ -300,14 +300,11 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
         }
         let view_row = state.scroll_row() + (relative_y / line_height) as usize;
         let diff_data = state.diff_cache.get(&state.selected_file())?;
-        let total = match state.diff_mode {
-            DiffMode::SideBySide => diff_data.fold_state.total_view_rows(),
-            DiffMode::Unified => diff_data
+        if view_row
+            >= diff_data
                 .fold_state
-                .total_view_rows_unified_cached()
-                .unwrap_or(diff_data.fold_state.total_view_rows()),
-        };
-        if view_row >= total {
+                .total_view_rows_for_mode(state.diff_mode)
+        {
             return None;
         }
         let resolved = match state.diff_mode {
@@ -350,8 +347,6 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
             } else {
                 diff_data.fold_state.expand_down(fold_id);
             }
-            // Re-ensure unified offsets after fold mutation (they were cleared by rebuild).
-            diff_data.ensure_unified_offsets_if_needed(state.diff_mode);
         }
 
         // Restore scroll position.

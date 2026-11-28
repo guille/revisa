@@ -114,25 +114,32 @@ pub struct FoldState {
     fold_expand_step: usize,
     /// View-rows per fold separator.
     fold_row_height: usize,
-    /// Pre-computed prefix-sum for unified view-row offsets.
+    /// Prefix-sum of unified view rows per data row, independent of folds.
     /// Length = total_data_rows + 1. offset[i] = cumulative unified view rows for data rows 0..i.
-    /// Lazily computed on first unified access; cleared on fold mutation.
-    unified_offsets: Option<Vec<usize>>,
-    /// Cached total unified view rows (cleared with unified_offsets).
-    total_view_rows_unified: Option<usize>,
+    unified_offsets: Vec<usize>,
+    /// Cached total view rows (unified).
+    total_view_rows_unified: usize,
 }
 
 impl FoldState {
-    /// Create fold state from total data rows and hunks.
+    /// Create fold state for a file's aligned rows and hunks.
     /// Hunks must be sorted by `row_range.start`.
     pub fn new(
-        total_data_rows: usize,
+        aligned_rows: &[AlignedRow],
         hunks: &[Hunk],
         fold_context: usize,
         fold_expand_step: usize,
         fold_row_height: usize,
     ) -> Self {
+        let total_data_rows = aligned_rows.len();
         let regions = compute_regions(total_data_rows, hunks, fold_context);
+        let mut unified_offsets = Vec::with_capacity(total_data_rows + 1);
+        unified_offsets.push(0);
+        let mut acc = 0;
+        for row in aligned_rows {
+            acc += unified_row_height(row);
+            unified_offsets.push(acc);
+        }
         let mut state = FoldState {
             total_data_rows,
             regions,
@@ -141,16 +148,11 @@ impl FoldState {
             fold_context,
             fold_expand_step,
             fold_row_height,
-            unified_offsets: None,
-            total_view_rows_unified: None,
+            unified_offsets,
+            total_view_rows_unified: 0,
         };
         state.rebuild();
         state
-    }
-
-    /// Total number of view rows (for scroll clamping).
-    pub fn total_view_rows(&self) -> usize {
-        self.total_view_rows
     }
 
     /// The segment list.
@@ -238,80 +240,37 @@ impl FoldState {
 
     // ── Unified mode support ──
 
-    /// Borrow the pre-computed unified offsets (if computed).
-    pub fn unified_offsets_ref(&self) -> Option<&[usize]> {
-        self.unified_offsets.as_deref()
+    /// The unified view-row prefix-sum (length = total data rows + 1).
+    pub fn unified_offsets(&self) -> &[usize] {
+        &self.unified_offsets
     }
 
-    /// Return the cached unified total view rows (if already computed).
-    pub fn total_view_rows_unified_cached(&self) -> Option<usize> {
+    /// Total view rows in unified mode.
+    pub fn total_view_rows_unified(&self) -> usize {
         self.total_view_rows_unified
     }
 
-    /// Build the unified view-row offset prefix-sum from aligned rows.
-    /// Must be called with the full aligned_rows slice.
-    pub fn ensure_unified_offsets(&mut self, aligned_rows: &[AlignedRow]) {
-        if self.unified_offsets.is_some() {
-            return;
-        }
-        let n = aligned_rows.len();
-        let mut offsets = Vec::with_capacity(n + 1);
-        offsets.push(0);
-        for row in aligned_rows {
-            let prev = *offsets
-                .last()
-                .expect("offsets is never empty; initialized with push(0)");
-            offsets.push(prev + unified_row_height(row));
-        }
-        self.unified_offsets = Some(offsets);
-    }
-
-    /// Total view rows in unified mode. Requires `ensure_unified_offsets` to have been called.
-    pub fn total_view_rows_unified(&mut self, aligned_rows: &[AlignedRow]) -> usize {
-        if let Some(cached) = self.total_view_rows_unified {
-            return cached;
-        }
-        self.ensure_unified_offsets(aligned_rows);
-        let offsets = self
-            .unified_offsets
-            .as_ref()
-            .expect("ensure_unified_offsets called on line above");
-        let mut total = 0;
-        for seg in &self.segments {
-            total += match seg {
-                Segment::Visible { data_range } => {
-                    offsets[data_range.end] - offsets[data_range.start]
-                }
-                Segment::Fold {
-                    show_expand_up,
-                    show_expand_down,
-                    ..
-                } => (*show_expand_up as usize + *show_expand_down as usize) * self.fold_row_height,
-            };
-        }
-        self.total_view_rows_unified = Some(total);
-        total
-    }
-
     /// Total view rows for the given mode.
-    pub fn total_view_rows_for_mode(
-        &mut self,
-        mode: DiffMode,
-        aligned_rows: &[AlignedRow],
-    ) -> usize {
+    pub fn total_view_rows_for_mode(&self, mode: DiffMode) -> usize {
         match mode {
             DiffMode::SideBySide => self.total_view_rows,
-            DiffMode::Unified => self.total_view_rows_unified(aligned_rows),
+            DiffMode::Unified => self.total_view_rows_unified,
+        }
+    }
+
+    /// Unified view rows a segment occupies.
+    pub fn unified_segment_height(&self, seg: &Segment) -> usize {
+        match seg {
+            Segment::Visible { data_range } => {
+                self.unified_offsets[data_range.end] - self.unified_offsets[data_range.start]
+            }
+            Segment::Fold { .. } => seg.height(self.fold_row_height),
         }
     }
 
     /// Resolve a unified-mode view row to data row + sub-row.
-    /// Requires `ensure_unified_offsets` to have been called.
     pub fn resolve_unified_view_row(&self, view_row: usize) -> (ResolvedRow, UnifiedSubRow) {
-        let offsets = self
-            .unified_offsets
-            .as_ref()
-            .expect("ensure_unified_offsets must be called before resolve_unified_view_row");
+        let offsets = &self.unified_offsets;
         let mut remaining = view_row;
         for seg in &self.segments {
             match seg {
@@ -378,12 +337,9 @@ impl FoldState {
     /// Count data rows at the start of `data_range` that lie entirely before
     /// `view_rows` unified view rows from the segment start. Used by the
     /// renderer to jump to the scroll window in O(log n) instead of walking
-    /// the segment row by row. Requires `ensure_unified_offsets`.
+    /// the segment row by row.
     pub fn unified_rows_before(&self, data_range: &Range<usize>, view_rows: usize) -> usize {
-        let offsets = self
-            .unified_offsets
-            .as_ref()
-            .expect("ensure_unified_offsets must be called before unified_rows_before");
+        let offsets = &self.unified_offsets;
         // A row is entirely before the window when its end offset is within
         // the skipped view rows.
         let target = offsets[data_range.start] + view_rows;
@@ -392,7 +348,7 @@ impl FoldState {
 
     /// Map a data-row index to its unified view-row index. Returns None if hidden.
     pub fn data_to_unified_view_row(&self, data_idx: usize) -> Option<usize> {
-        let offsets = self.unified_offsets.as_ref()?;
+        let offsets = &self.unified_offsets;
         let mut view_row = 0;
         for seg in &self.segments {
             match seg {
@@ -429,18 +385,9 @@ impl FoldState {
                     ResolvedRow::ExpandUp { .. } | ResolvedRow::ExpandDown { .. } => {
                         // On a fold bar: find the nearest data row by scanning segments.
                         let mut last_data_end = 0usize;
-                        let offsets = self
-                            .unified_offsets
-                            .as_ref()
-                            .expect("unified offsets must be computed");
                         let mut vr = 0usize;
                         for seg in &self.segments {
-                            let h = match seg {
-                                Segment::Visible { data_range } => {
-                                    offsets[data_range.end] - offsets[data_range.start]
-                                }
-                                Segment::Fold { .. } => seg.height(self.fold_row_height),
-                            };
+                            let h = self.unified_segment_height(seg);
                             if vr + h > view_row {
                                 // This is the fold containing view_row.
                                 return last_data_end.saturating_sub(1);
@@ -587,8 +534,6 @@ impl FoldState {
     /// Rebuild segments from current region state. O(R).
     fn rebuild(&mut self) {
         self.segments.clear();
-        self.unified_offsets = None;
-        self.total_view_rows_unified = None;
         let mut cursor = 0usize;
 
         for (id, region) in self.regions.iter().enumerate() {
@@ -645,6 +590,11 @@ impl FoldState {
             .segments
             .iter()
             .map(|s| s.height(self.fold_row_height))
+            .sum();
+        self.total_view_rows_unified = self
+            .segments
+            .iter()
+            .map(|s| self.unified_segment_height(s))
             .sum();
     }
 }
@@ -707,14 +657,19 @@ mod tests {
     }
 
     /// Test helper: create FoldState with default fold params (context=5, expand_step=20, row_height=2).
+    fn fold_with(rows: &[AlignedRow], hunks: &[Hunk]) -> FoldState {
+        FoldState::new(rows, hunks, 5, 20, 2)
+    }
+
+    /// Like `fold_with`, over `total` unmodified context rows.
     fn test_fold(total: usize, hunks: &[Hunk]) -> FoldState {
-        FoldState::new(total, hunks, 5, 20, 2)
+        fold_with(&make_aligned_rows(&"C".repeat(total)), hunks)
     }
 
     #[test]
     fn test_no_hunks_no_folding() {
         let fs = test_fold(100, &[]);
-        assert_eq!(fs.total_view_rows(), 100);
+        assert_eq!(fs.total_view_rows, 100);
         assert_eq!(fs.segments().len(), 1);
         assert_eq!(fs.segments()[0], Segment::Visible { data_range: 0..100 });
     }
@@ -773,7 +728,7 @@ mod tests {
             }
         );
         // Heights: 2 + 20 + 2 = 24
-        assert_eq!(fs.total_view_rows(), 24);
+        assert_eq!(fs.total_view_rows, 24);
     }
 
     #[test]
@@ -832,7 +787,7 @@ mod tests {
         // No regions, so single visible segment.
         assert_eq!(fs.segments().len(), 1);
         assert_eq!(fs.segments()[0], Segment::Visible { data_range: 0..30 });
-        assert_eq!(fs.total_view_rows(), 30);
+        assert_eq!(fs.total_view_rows, 30);
     }
 
     #[test]
@@ -904,11 +859,11 @@ mod tests {
         let mut fs = test_fold(100, &hunks);
 
         // Region 1 (50..100): can_expand_up=true, visible_top=5
-        let old_total = fs.total_view_rows();
+        let old_total = fs.total_view_rows;
         fs.expand_up(1);
         // visible_top should increase by FOLD_EXPAND_STEP (20), from 5 to 25.
         // Hidden was 45, now 45 - 20 = 25.
-        assert_eq!(fs.total_view_rows(), old_total + 20);
+        assert_eq!(fs.total_view_rows, old_total + 20);
 
         // Data row 55 should now be visible.
         assert!(fs.data_to_view_row(55).is_some());
@@ -920,19 +875,19 @@ mod tests {
         let mut fs = test_fold(100, &hunks);
 
         // Region 0 (0..40): can_expand_down=true, visible_bottom=5
-        let old_total = fs.total_view_rows();
+        let old_total = fs.total_view_rows;
         fs.expand_down(0);
         // visible_bottom should increase by 20, from 5 to 25.
-        assert_eq!(fs.total_view_rows(), old_total + 20);
+        assert_eq!(fs.total_view_rows, old_total + 20);
     }
 
     #[test]
     fn test_expand_up_on_file_start_noop() {
         let hunks = make_hunks(&[(40, 50)]);
         let mut fs = test_fold(100, &hunks);
-        let old_total = fs.total_view_rows();
+        let old_total = fs.total_view_rows;
         fs.expand_up(0); // Region 0 is file-start, can_expand_up=false
-        assert_eq!(fs.total_view_rows(), old_total);
+        assert_eq!(fs.total_view_rows, old_total);
     }
 
     #[test]
@@ -941,7 +896,7 @@ mod tests {
         let mut fs = test_fold(100, &hunks);
 
         fs.unfold_all();
-        assert_eq!(fs.total_view_rows(), 100);
+        assert_eq!(fs.total_view_rows, 100);
         // All data rows visible.
         for i in 0..100 {
             assert!(
@@ -951,7 +906,7 @@ mod tests {
         }
 
         fs.fold_all();
-        assert_eq!(fs.total_view_rows(), 24); // Same as initial
+        assert_eq!(fs.total_view_rows, 24); // Same as initial
     }
 
     #[test]
@@ -983,7 +938,7 @@ mod tests {
         // Total: 2 + 20 + 4 + 20 + 2 = 48
 
         assert_eq!(fs.segments().len(), 5);
-        assert_eq!(fs.total_view_rows(), 48);
+        assert_eq!(fs.total_view_rows, 48);
     }
 
     #[test]
@@ -1022,7 +977,7 @@ mod tests {
             .filter(|s| matches!(s, Segment::Fold { .. }))
             .count();
         assert_eq!(fold_count, 0);
-        assert_eq!(fs.total_view_rows(), 30);
+        assert_eq!(fs.total_view_rows, 30);
     }
 
     #[test]
@@ -1037,7 +992,7 @@ mod tests {
         //
         // Rebuild: Fold(0,h=2), Visible(5..35,h=30), Fold(1,h=2) → 3 segments
         assert_eq!(fs.segments().len(), 3);
-        assert_eq!(fs.total_view_rows(), 34);
+        assert_eq!(fs.total_view_rows, 34);
     }
 
     #[test]
@@ -1109,9 +1064,8 @@ mod tests {
     #[test]
     fn test_unified_offsets_all_context() {
         let rows = make_aligned_rows("CCCCC");
-        let mut fs = test_fold(5, &[]);
-        fs.ensure_unified_offsets(&rows);
-        let offsets = fs.unified_offsets_ref().unwrap();
+        let fs = fold_with(&rows, &[]);
+        let offsets = fs.unified_offsets();
         assert_eq!(offsets, &[0, 1, 2, 3, 4, 5]);
     }
 
@@ -1119,9 +1073,8 @@ mod tests {
     fn test_unified_offsets_with_modified() {
         let rows = make_aligned_rows("CMC");
         let hunks = make_hunks(&[(1, 2)]);
-        let mut fs = test_fold(3, &hunks);
-        fs.ensure_unified_offsets(&rows);
-        let offsets = fs.unified_offsets_ref().unwrap();
+        let fs = fold_with(&rows, &hunks);
+        let offsets = fs.unified_offsets();
         assert_eq!(offsets, &[0, 1, 3, 4]);
     }
 
@@ -1129,8 +1082,7 @@ mod tests {
     fn test_unified_rows_before() {
         // Heights: C=1 M=2 C=1 M=2 C=1 → offsets [0, 1, 3, 4, 6, 7].
         let rows = make_aligned_rows("CMCMC");
-        let mut fs = test_fold(5, &make_hunks(&[(0, 5)]));
-        fs.ensure_unified_offsets(&rows);
+        let fs = fold_with(&rows, &make_hunks(&[(0, 5)]));
 
         let range = 0..5;
         assert_eq!(fs.unified_rows_before(&range, 0), 0);
@@ -1155,9 +1107,8 @@ mod tests {
     fn test_unified_offsets_left_right_only() {
         let rows = make_aligned_rows("CLRC");
         let hunks = make_hunks(&[(1, 3)]);
-        let mut fs = test_fold(4, &hunks);
-        fs.ensure_unified_offsets(&rows);
-        let offsets = fs.unified_offsets_ref().unwrap();
+        let fs = fold_with(&rows, &hunks);
+        let offsets = fs.unified_offsets();
         assert_eq!(offsets, &[0, 1, 2, 3, 4]);
     }
 
@@ -1165,16 +1116,15 @@ mod tests {
     fn test_unified_total_view_rows() {
         let rows = make_aligned_rows("CCCCCM");
         let hunks = make_hunks(&[(5, 6)]);
-        let mut fs = test_fold(6, &hunks);
-        let total = fs.total_view_rows_unified(&rows);
+        let fs = fold_with(&rows, &hunks);
+        let total = fs.total_view_rows_unified();
         assert_eq!(total, 7);
     }
 
     #[test]
     fn test_unified_resolve_context_row() {
         let rows = make_aligned_rows("CCC");
-        let mut fs = test_fold(3, &[]);
-        fs.ensure_unified_offsets(&rows);
+        let fs = fold_with(&rows, &[]);
         let (resolved, sub) = fs.resolve_unified_view_row(1);
         assert_eq!(resolved, ResolvedRow::Data(1));
         assert_eq!(sub, UnifiedSubRow::Single);
@@ -1184,8 +1134,7 @@ mod tests {
     fn test_unified_resolve_modified_sub_rows() {
         let rows = make_aligned_rows("CMC");
         let hunks = make_hunks(&[(1, 2)]);
-        let mut fs = test_fold(3, &hunks);
-        fs.ensure_unified_offsets(&rows);
+        let fs = fold_with(&rows, &hunks);
 
         let (r, s) = fs.resolve_unified_view_row(0);
         assert_eq!(r, ResolvedRow::Data(0));
@@ -1208,8 +1157,7 @@ mod tests {
     fn test_unified_data_to_view_row() {
         let rows = make_aligned_rows("CMC");
         let hunks = make_hunks(&[(1, 2)]);
-        let mut fs = test_fold(3, &hunks);
-        fs.ensure_unified_offsets(&rows);
+        let fs = fold_with(&rows, &hunks);
 
         assert_eq!(fs.data_to_unified_view_row(0), Some(0));
         assert_eq!(fs.data_to_unified_view_row(1), Some(1));
@@ -1220,8 +1168,7 @@ mod tests {
     fn test_unified_view_row_to_data_row_for_mode() {
         let rows = make_aligned_rows("CMC");
         let hunks = make_hunks(&[(1, 2)]);
-        let mut fs = test_fold(3, &hunks);
-        fs.ensure_unified_offsets(&rows);
+        let fs = fold_with(&rows, &hunks);
 
         assert_eq!(fs.view_row_to_data_row_for_mode(0, DiffMode::Unified), 0);
         assert_eq!(fs.view_row_to_data_row_for_mode(1, DiffMode::Unified), 1);
@@ -1233,11 +1180,10 @@ mod tests {
     fn test_unified_all_modified() {
         let rows = make_aligned_rows("MMM");
         let hunks = make_hunks(&[(0, 3)]);
-        let mut fs = test_fold(3, &hunks);
-        let total = fs.total_view_rows_unified(&rows);
+        let fs = fold_with(&rows, &hunks);
+        let total = fs.total_view_rows_unified();
         assert_eq!(total, 6);
 
-        fs.ensure_unified_offsets(&rows);
         let (r, s) = fs.resolve_unified_view_row(4);
         assert_eq!(r, ResolvedRow::Data(2));
         assert_eq!(s, UnifiedSubRow::Old);
@@ -1249,32 +1195,42 @@ mod tests {
     #[test]
     fn test_unified_empty_file() {
         let rows: Vec<AlignedRow> = vec![];
-        let mut fs = test_fold(0, &[]);
-        let total = fs.total_view_rows_unified(&rows);
+        let fs = fold_with(&rows, &[]);
+        let total = fs.total_view_rows_unified();
         assert_eq!(total, 0);
     }
 
     #[test]
-    fn test_unified_offsets_cleared_on_fold_mutation() {
-        let rows = make_aligned_rows("CMC");
-        let hunks = make_hunks(&[(1, 2)]);
-        let mut fs = test_fold(3, &hunks);
-        fs.ensure_unified_offsets(&rows);
-        assert!(fs.unified_offsets_ref().is_some());
+    fn test_unified_total_tracks_fold_mutation() {
+        // Rows 0..40 context, 40..50 modified, 50..100 context.
+        let spec = format!("{}{}{}", "C".repeat(40), "M".repeat(10), "C".repeat(50));
+        let rows = make_aligned_rows(&spec);
+        let mut fs = fold_with(&rows, &make_hunks(&[(40, 50)]));
+        // fold(2) + 5 context + 10 modified × 2 + 5 context + fold(2).
+        assert_eq!(fs.total_view_rows_unified(), 34);
+
+        // Revealing 20 more context rows above the hunk keeps the fold bar.
+        fs.expand_down(0);
+        assert_eq!(fs.total_view_rows_unified(), 54);
+        assert_eq!(fs.data_to_unified_view_row(15), Some(2));
 
         fs.fold_all();
-        assert!(fs.unified_offsets_ref().is_none());
-        assert!(fs.total_view_rows_unified_cached().is_none());
+        assert_eq!(fs.total_view_rows_unified(), 34);
+
+        // Exposing a row deep in the leading fold splits the region. The hunk
+        // stays visible, so unified is still side-by-side plus one row per modified row.
+        assert!(fs.expose_data_row(10));
+        assert!(fs.data_to_unified_view_row(10).is_some());
+        assert_eq!(fs.total_view_rows_unified(), fs.total_view_rows + 10);
     }
 
     #[test]
     fn test_unified_last_row_modified_fence_post() {
         let rows = make_aligned_rows("CCM");
         let hunks = make_hunks(&[(2, 3)]);
-        let mut fs = test_fold(3, &hunks);
-        fs.ensure_unified_offsets(&rows);
+        let fs = fold_with(&rows, &hunks);
 
-        let total = fs.total_view_rows_unified(&rows);
+        let total = fs.total_view_rows_unified();
         assert_eq!(total, 4);
 
         let (r, s) = fs.resolve_unified_view_row(3);
@@ -1305,14 +1261,14 @@ mod tests {
             }
         }
         let hunks = make_hunks(&[(40, 50)]);
-        let mut fs = test_fold(100, &hunks);
+        let fs = fold_with(&rows, &hunks);
 
         // Total in SBS: fold(2) + visible(20) + fold(2) = 24 view rows.
-        assert_eq!(fs.total_view_rows(), 24);
+        assert_eq!(fs.total_view_rows, 24);
 
         // In unified, the 10 modified rows expand to 20, so visible segment = 30 view rows.
         // Total: fold(2) + 30 + fold(2) = 34.
-        let total = fs.total_view_rows_unified(&rows);
+        let total = fs.total_view_rows_unified();
         assert_eq!(total, 34);
 
         // Hidden data row (e.g., row 0) should return None.
@@ -1361,8 +1317,7 @@ mod tests {
             }
         }
         let hunks = make_hunks(&[(40, 50)]);
-        let mut fs = test_fold(100, &hunks);
-        fs.ensure_unified_offsets(&rows);
+        let fs = fold_with(&rows, &hunks);
 
         assert_eq!(fs.data_to_unified_view_row(10), None);
         assert_eq!(fs.data_to_unified_view_row(99), None);
@@ -1381,10 +1336,10 @@ mod tests {
     fn test_expose_data_row_in_folded_region() {
         let hunks = make_hunks(&[(40, 50)]);
         let mut fs = test_fold(100, &hunks);
-        let before_rows = fs.total_view_rows();
+        let before_rows = fs.total_view_rows;
 
         assert!(fs.expose_data_row(15));
-        assert!(fs.total_view_rows() > before_rows);
+        assert!(fs.total_view_rows > before_rows);
         assert!(
             fs.segments()
                 .iter()
@@ -1395,7 +1350,7 @@ mod tests {
     #[test]
     fn test_expose_data_row_splits_fold() {
         let hunks = make_hunks(&[(100, 110)]);
-        let mut fs = FoldState::new(200, &hunks, 5, 20, 2);
+        let mut fs = test_fold(200, &hunks);
         let regions_before = fs.regions.len();
 
         assert!(fs.expose_data_row(50));

@@ -564,10 +564,10 @@ mod tests {
 
     #[allow(clippy::needless_pass_by_value)]
     fn make_diff_data(old: Vec<&str>, new: Vec<&str>, rows: Vec<AlignedRow>) -> FileDiffData {
-        let n = rows.len();
         FileDiffData {
             old_lines: std::sync::Arc::new(LineIndex::new(old.join("\n"))),
             new_lines: std::sync::Arc::new(LineIndex::new(new.join("\n"))),
+            fold_state: FoldState::new(&rows, &[], 3, 20, 2),
             aligned_rows: std::sync::Arc::new(rows),
             hunks: Vec::new(),
             left_styled: crate::highlight::StyledRows::default(),
@@ -575,7 +575,6 @@ mod tests {
             styles: Vec::new(),
             too_large_message: None,
             binary: false,
-            fold_state: FoldState::new(n, &[], 3, 20, 2),
         }
     }
 

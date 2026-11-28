@@ -410,7 +410,6 @@ pub fn apply_pending_search_nav(state: &mut AppState) {
 fn expose_and_center(state: &mut AppState, idx: usize, data_row: usize) {
     if let Some(diff_data) = state.diff_cache.get_mut(&idx) {
         diff_data.fold_state.expose_data_row(data_row);
-        diff_data.ensure_unified_offsets_if_needed(state.diff_mode);
 
         // Convert data_row to view_row and set pending_center_row.
         if let Some(view_row) = diff_data

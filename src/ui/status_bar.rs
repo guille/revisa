@@ -48,17 +48,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
     // Current hunk position: the segment walks below only change on
     // scroll/file/mode/fold transitions, so recompute only when the key moves.
     let vp_rows = state.viewport_rows().unwrap_or(30);
-    let total_rows_cached =
-        state
-            .diff_cache
-            .get(&state.selected_file())
-            .map(|d| match state.diff_mode {
-                DiffMode::SideBySide => d.fold_state.total_view_rows(),
-                DiffMode::Unified => d
-                    .fold_state
-                    .total_view_rows_unified_cached()
-                    .unwrap_or(d.fold_state.total_view_rows()),
-            });
+    let total_rows_cached = state
+        .diff_cache
+        .get(&state.selected_file())
+        .map(|d| d.fold_state.total_view_rows_for_mode(state.diff_mode));
     let hunk_key = (
         state.selected_file(),
         state.scroll_row(),
@@ -233,29 +226,14 @@ fn hunk_label(state: &AppState, vp_rows: usize) -> String {
         return String::new();
     };
     let total_hunks = diff_data.hunks.len();
-    // Use unified mode only if offsets are already computed; otherwise
-    // fall back to side-by-side to avoid panicking on a not-yet-rendered file.
-    let effective_mode = match state.diff_mode {
-        crate::domain::fold::DiffMode::Unified
-            if diff_data.fold_state.unified_offsets_ref().is_some() =>
-        {
-            crate::domain::fold::DiffMode::Unified
-        }
-        _ => crate::domain::fold::DiffMode::SideBySide,
-    };
+    let mode = state.diff_mode;
     let scroll_data_row = diff_data
         .fold_state
-        .view_row_to_data_row_for_mode(state.scroll_row(), effective_mode);
-    let total_view_rows = match effective_mode {
-        crate::domain::fold::DiffMode::SideBySide => diff_data.fold_state.total_view_rows(),
-        crate::domain::fold::DiffMode::Unified => diff_data
-            .fold_state
-            .total_view_rows_unified_cached()
-            .unwrap_or(diff_data.fold_state.total_view_rows()),
-    };
+        .view_row_to_data_row_for_mode(state.scroll_row(), mode);
+    let total_view_rows = diff_data.fold_state.total_view_rows_for_mode(mode);
     let bottom_data_row = diff_data.fold_state.view_row_to_data_row_for_mode(
         (state.scroll_row() + vp_rows).min(total_view_rows.saturating_sub(1)),
-        effective_mode,
+        mode,
     );
 
     // Find the first hunk that overlaps the viewport.

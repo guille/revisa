@@ -194,12 +194,8 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
     crate::ui::search_panel::apply_pending_search_nav(state);
 
     let diff_mode = state.diff_mode;
-    // NOTE: total_view_rows_for_mode ensures unified offsets are computed when in unified mode.
-    // This MUST happen before handle_input, which calls resolve_unified_view_row (requires offsets).
-    let total_rows = state
-        .diff_cache
-        .get_mut(&state.selected_file())
-        .expect("selected_file always present in diff_cache")
+    let total_rows = state.diff_cache[&state.selected_file()]
+        .fold_state
         .total_view_rows_for_mode(diff_mode);
     // Handle keyboard and scroll input (may change selected_file).
     if handle_input_enabled {
@@ -218,12 +214,10 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
         ctx.request_repaint();
         return;
     }
-    // Re-compute total_rows for the potentially new selected file.
-    let total_rows = state
-        .diff_cache
-        .get_mut(&state.selected_file())
-        .expect("selected file always present in diff_cache")
-        .total_view_rows_for_mode(diff_mode);
+    // Input may have switched the file or toggled the mode.
+    let total_rows = state.diff_cache[&state.selected_file()]
+        .fold_state
+        .total_view_rows_for_mode(state.diff_mode);
 
     let selected = state.selected_file();
 
@@ -331,12 +325,8 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
             // Re-read diff_mode after potential toggle.
             let diff_mode = state.diff_mode;
             // Recalculate total_rows in case diff_mode was toggled by header click.
-            let total_rows = state
-                .diff_cache
-                .get_mut(&selected)
-                .expect("selected file always present in diff_cache")
-                .total_view_rows_for_mode(diff_mode);
             let diff_data = &state.diff_cache[&selected];
+            let total_rows = diff_data.fold_state.total_view_rows_for_mode(diff_mode);
             let scroll_row = state.scroll_row();
             let scroll_start = scroll_row;
             let scroll_end = (scroll_start + visible_lines).min(total_rows);
@@ -427,7 +417,6 @@ fn apply_pending_goto_line(state: &mut AppState) {
                 .line_to_data_row(line)
                 .unwrap_or_else(|| diff_data.aligned_rows.len().saturating_sub(1));
             diff_data.fold_state.expose_data_row(data_idx);
-            diff_data.ensure_unified_offsets_if_needed(state.diff_mode);
             if let Some(view_row) = diff_data
                 .fold_state
                 .data_to_view_row_for_mode(data_idx, state.diff_mode)
@@ -999,9 +988,7 @@ fn render_diff_content_unified(
     let hover_pos = ui.ctx().input(|i| i.pointer.hover_pos());
     let mut max_galley_width: f32 = 0.0;
 
-    let offsets = fold_state
-        .unified_offsets_ref()
-        .expect("unified offsets must be computed before rendering");
+    let offsets = fold_state.unified_offsets();
 
     let content_height = (view_rows_count as f32) * line_height;
 
@@ -1035,10 +1022,7 @@ fn render_diff_content_unified(
     };
 
     for seg in fold_state.segments() {
-        let seg_height = match seg {
-            Segment::Visible { data_range } => offsets[data_range.end] - offsets[data_range.start],
-            Segment::Fold { .. } => seg.height(vctx.fold_row_height),
-        };
+        let seg_height = fold_state.unified_segment_height(seg);
 
         if view_row + seg_height <= scroll_start {
             view_row += seg_height;
@@ -1061,11 +1045,7 @@ fn render_diff_content_unified(
 
                 for data_idx in data_range.start + skip..data_range.end {
                     let row = &data.aligned_rows[data_idx];
-                    let row_h = if matches!(row, AlignedRow::Both { modified: true, .. }) {
-                        2
-                    } else {
-                        1
-                    };
+                    let row_h = offsets[data_idx + 1] - offsets[data_idx];
                     let row_view_start = seg_view_start + seg_view_offset;
 
                     // Stop if past scroll window.

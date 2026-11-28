@@ -717,7 +717,6 @@ fn goto_line_in_current_file(state: &mut AppState, line: usize) {
 
     // Expose the row if it's inside a fold.
     diff_data.fold_state.expose_data_row(data_idx);
-    diff_data.ensure_unified_offsets_if_needed(state.diff_mode);
 
     // Map to view row and scroll (centered).
     if let Some(view_row) = diff_data

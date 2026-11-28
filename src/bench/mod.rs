@@ -507,14 +507,14 @@ pub fn run(opts: &Options) {
         let ((), wall) = timed(iters("fold"), || {
             for _ in 0..FOLD_REPS {
                 for d in &datas {
-                    let mut fs = FoldState::new(
-                        d.aligned_rows.len(),
+                    let fs = FoldState::new(
+                        &d.aligned_rows,
                         &d.hunks,
                         b.fold_context,
                         b.fold_expand_step,
                         b.fold_row_height,
                     );
-                    black_box(fs.total_view_rows_unified(&d.aligned_rows));
+                    black_box(fs.total_view_rows_unified());
                 }
             }
         });
