@@ -291,94 +291,127 @@ fn configure_fonts(
 ) -> app::FontVariants {
     use eframe::egui::{FontData, FontDefinitions, FontFamily};
 
-    let mut fonts = FontDefinitions::default();
+    let font_data = |data: Vec<u8>, index: u32| {
+        let mut font = FontData::from_owned(data);
+        font.index = index;
+        std::sync::Arc::new(font)
+    };
 
     let fc = fontconfig::Fontconfig::new().expect("failed to initialize fontconfig");
+    let face = settings.font.face.as_str();
+    let regular = find_face(&fc, face, None)
+        .or_else(|| {
+            eprintln!("Warning: font '{face}' not found, falling back to 'monospace'");
+            find_face(&fc, "monospace", None)
+        })
+        .and_then(|f| Some((std::fs::read(&f.path).ok()?, f)));
+    let Some((data, regular)) = regular else {
+        eprintln!(
+            "Error: could not load font '{face}' nor a 'monospace' fallback.\n\
+             Configure a font via font.face in your config file."
+        );
+        std::process::exit(1);
+    };
 
-    // Try the user's configured font first, then common monospace fallbacks.
-    let candidates: Vec<&str> = std::iter::once(settings.font.face.as_str())
-        .chain([
-            "monospace",
-            "DejaVu Sans Mono",
-            "Liberation Mono",
-            "Noto Sans Mono",
-            "Hack",
-            "Fira Code",
-            "Source Code Pro",
-            "Ubuntu Mono",
-            "Courier New",
-        ])
-        .collect();
+    let mut fonts = FontDefinitions::default();
+    let font_key = regular.family.clone();
+    fonts
+        .font_data
+        .insert(font_key.clone(), font_data(data, regular.index));
+    for family in [FontFamily::Monospace, FontFamily::Proportional] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(0, font_key.clone());
+    }
 
-    for family in &candidates {
-        if let Ok(regular_font) = fc.find(family, None)
-            && let Ok(data) = std::fs::read(&regular_font.path)
+    let variants = [
+        ("Bold", ui::common::FONT_BOLD),
+        ("Italic", ui::common::FONT_ITALIC),
+        ("Bold Italic", ui::common::FONT_BOLD_ITALIC),
+    ];
+    let mut available = [false; 3];
+    for (i, (style, key)) in variants.iter().enumerate() {
+        // Variable fonts keep every style in the regular face, so they resolve to it
+        // and fall back to regular + synthetic italic. See: https://github.com/emilk/egui/issues/3218
+        if let Some(variant) = find_face(&fc, &regular.family, Some(style))
+            && (&variant.path, variant.index) != (&regular.path, regular.index)
+            && let Ok(data) = std::fs::read(&variant.path)
         {
-            let font_key = family.to_string();
-            if *family != settings.font.face.as_str() {
-                eprintln!(
-                    "Warning: font '{}' not found, falling back to '{font_key}'",
-                    settings.font.face
-                );
-            }
-            fonts.font_data.insert(
-                font_key.clone(),
-                std::sync::Arc::new(FontData::from_owned(data)),
-            );
+            fonts
+                .font_data
+                .insert(key.to_string(), font_data(data, variant.index));
             fonts
                 .families
-                .entry(FontFamily::Monospace)
-                .or_default()
-                .insert(0, font_key.clone());
-            fonts
-                .families
-                .entry(FontFamily::Proportional)
-                .or_default()
-                .insert(0, font_key);
-
-            // Load style variants via fontconfig.
-            let variants = [
-                ("Bold", ui::common::FONT_BOLD),
-                ("Italic", ui::common::FONT_ITALIC),
-                ("Bold Italic", ui::common::FONT_BOLD_ITALIC),
-            ];
-            let mut available = [false; 3];
-            for (i, (style, key)) in variants.iter().enumerate() {
-                if let Ok(variant_font) = fc.find(family, Some(style)) {
-                    // Only register if it's a different file than regular.
-                    // NOTE: This fails for variable fonts (single .ttf with all weights/styles),
-                    // where the bold variant lives in the same file. These fonts will fall back
-                    // to regular + synthetic italic. See: https://github.com/emilk/egui/issues/3218
-                    if variant_font.path != regular_font.path
-                        && let Ok(data) = std::fs::read(&variant_font.path)
-                    {
-                        fonts.font_data.insert(
-                            key.to_string(),
-                            std::sync::Arc::new(FontData::from_owned(data)),
-                        );
-                        fonts
-                            .families
-                            .insert(FontFamily::Name((*key).into()), vec![key.to_string()]);
-                        available[i] = true;
-                    }
-                }
-            }
-
-            ctx.set_fonts(fonts);
-            return app::FontVariants {
-                has_bold: available[0],
-                has_italic: available[1],
-                has_bold_italic: available[2],
-            };
+                .insert(FontFamily::Name((*key).into()), vec![key.to_string()]);
+            available[i] = true;
         }
     }
 
-    eprintln!(
-        "Error: could not find any suitable font. Tried: {}.\n\
-         Configure a font via font.face in your config file.",
-        candidates.join(", ")
-    );
-    std::process::exit(1);
+    ctx.set_fonts(fonts);
+    app::FontVariants {
+        has_bold: available[0],
+        has_italic: available[1],
+        has_bold_italic: available[2],
+    }
+}
+
+/// Generic fontconfig aliases, which resolve to whatever family the system configures.
+const GENERIC_FAMILIES: &[&str] = &[
+    "monospace",
+    "mono",
+    "sans-serif",
+    "sans",
+    "serif",
+    "system-ui",
+];
+
+struct FcFace {
+    family: String,
+    path: PathBuf,
+    index: u32,
+}
+
+/// Like `fc-match`, but `None` when fontconfig substitutes a different family
+/// (it always returns its closest match, even for a misspelled name).
+fn find_face(fc: &fontconfig::Fontconfig, family: &str, style: Option<&str>) -> Option<FcFace> {
+    use fontconfig::{FC_FAMILY, FC_STYLE, Pattern};
+    use std::ffi::CString;
+
+    let mut pattern = Pattern::new(fc).ok()?;
+    pattern
+        .add_string(FC_FAMILY, &CString::new(family).ok()?)
+        .ok()?;
+    if let Some(style) = style {
+        pattern
+            .add_string(FC_STYLE, &CString::new(style).ok()?)
+            .ok()?;
+    }
+    let matched = pattern.font_match().ok()?;
+    let matched_family = matched.get_string(FC_FAMILY).ok()?;
+    let generic = GENERIC_FAMILIES
+        .iter()
+        .any(|g| g.eq_ignore_ascii_case(family));
+    if !generic && !same_family(matched_family, family) {
+        return None;
+    }
+    Some(FcFace {
+        family: matched_family.to_owned(),
+        path: matched.filename().ok()?.into(),
+        index: matched.face_index().map_or(0, |i| i as u32),
+    })
+}
+
+/// Family names compare the way fontconfig does: ignoring case and blanks.
+fn same_family(a: &str, b: &str) -> bool {
+    let normalize = |s: &str| {
+        s.chars()
+            .filter(|c| !c.is_whitespace())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    normalize(a) == normalize(b)
 }
 
 /// Configure the app's visual theme.
@@ -635,5 +668,17 @@ impl eframe::App for RevisaApp {
         if ui::review_complete::show(&ctx, &mut self.state) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_family;
+
+    #[test]
+    fn same_family_ignores_case_and_blanks() {
+        assert!(same_family("DejaVu Sans Mono", "dejavusansmono"));
+        assert!(same_family("Fira Code", "FIRA  code"));
+        assert!(!same_family("Fira Code", "Fira Mono"));
     }
 }
