@@ -50,39 +50,33 @@ impl QuickPicker {
         }
     }
 
+    /// Returns the file that was selected when the picker opened, when closing it.
     pub fn toggle(&mut self, current_file: usize, scroll_y: f32, scroll_x: f32) -> Option<usize> {
-        self.open.toggle();
         if self.open {
-            self.query.clear();
-            self.selected_idx = 0;
-            self.cached_names.clear();
-            self.needs_sizing_pass = true;
-            self.original_file = Some(current_file);
-            self.original_scroll_y = scroll_y;
-            self.original_scroll_x = scroll_x;
-            None
-        } else {
-            // Closing — return original file for restore.
-            let orig = self.original_file.take();
-            self.query.clear();
-            self.selected_idx = 0;
-            self.cached_names.clear();
+            let orig = self.original_file;
+            self.close();
             orig
+        } else {
+            self.open_with(String::new(), current_file, scroll_y, scroll_x);
+            None
         }
     }
 
     /// Open the picker with ":" pre-filled for goto-line mode.
     pub fn open_goto_line(&mut self, current_file: usize, scroll_y: f32, scroll_x: f32) {
         if !self.open {
-            self.open = true;
-            self.query = ":".to_string();
-            self.selected_idx = 0;
-            self.cached_names.clear();
-            self.needs_sizing_pass = true;
-            self.original_file = Some(current_file);
-            self.original_scroll_y = scroll_y;
-            self.original_scroll_x = scroll_x;
+            self.open_with(":".to_string(), current_file, scroll_y, scroll_x);
         }
+    }
+
+    fn open_with(&mut self, query: String, current_file: usize, scroll_y: f32, scroll_x: f32) {
+        self.close();
+        self.open = true;
+        self.query = query;
+        self.needs_sizing_pass = true;
+        self.original_file = Some(current_file);
+        self.original_scroll_y = scroll_y;
+        self.original_scroll_x = scroll_x;
     }
 
     pub fn is_open(&self) -> bool {
@@ -125,6 +119,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
             .filter(|(i, _)| !state.is_file_excluded(*i))
             .map(|(i, fp)| (i, fp.relative_path.to_string_lossy().into_owned(), fp.kind))
             .collect();
+        // Filtered results index into the names, so they're stale now.
+        picker.cached_filter_query = None;
         // Start with the current file highlighted.
         if let Some(orig) = picker.original_file
             && let Some(pos) = picker.cached_names.iter().position(|(i, _, _)| *i == orig)
