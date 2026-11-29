@@ -1,7 +1,8 @@
 mod header;
 mod input;
 
-use crate::app::{AppState, FileDiffData};
+use crate::app::AppState;
+use crate::domain::file_diff::FileDiffData;
 use crate::domain::fold::{DiffMode, FoldControls, FoldState, Segment, UnifiedSubRow};
 use crate::domain::hunk::AlignedRow;
 use crate::domain::settings::Settings;

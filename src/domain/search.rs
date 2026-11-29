@@ -1,4 +1,4 @@
-use crate::app::FileDiffData;
+use crate::domain::file_diff::FileDiffData;
 use crate::domain::hunk::AlignedRow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -330,8 +330,8 @@ impl SearchState {
 /// Lightweight snapshot of the data needed for search (avoids cloning styled spans, fold state, etc.).
 pub struct SearchableFileData {
     pub aligned_rows: std::sync::Arc<Vec<AlignedRow>>,
-    pub old_lines: std::sync::Arc<crate::app::LineIndex>,
-    pub new_lines: std::sync::Arc<crate::app::LineIndex>,
+    pub old_lines: std::sync::Arc<crate::domain::file_diff::LineIndex>,
+    pub new_lines: std::sync::Arc<crate::domain::file_diff::LineIndex>,
     pub skip: bool,
 }
 
@@ -526,7 +526,7 @@ pub fn byte_offset_to_char_offset(s: &str, byte_offset: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{FileDiffData, LineIndex};
+    use crate::domain::file_diff::{FileDiffData, LineIndex};
     use crate::domain::fold::FoldState;
     use crate::domain::hunk::AlignedRow;
 

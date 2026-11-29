@@ -16,8 +16,8 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
-use crate::app::{self, FileDiffData, LineIndex};
 use crate::domain::diff::{DiffOp, LineDiff, diff_lines, leading_equal_lines};
+use crate::domain::file_diff::{self, FileDiffData, LineIndex};
 use crate::domain::file_pair::{self, FileChangeKind, FilePair};
 use crate::domain::fold::FoldState;
 use crate::domain::search::{self, SearchableFileData};
@@ -198,7 +198,7 @@ pub fn run(opts: &Options) {
                 .iter()
                 .map(|p| {
                     // Unlimited: this stage measures raw read+diff throughput.
-                    let read = app::read_and_diff(p, 0);
+                    let read = file_diff::read_and_diff(p, 0);
                     black_box(&read.diff);
                     lines += read.old_lines.len() + read.new_lines.len();
                     added += read.stat.map_or(0, |s| s.added);
@@ -239,9 +239,9 @@ pub fn run(opts: &Options) {
     if want("read-diff-par") {
         let max_lines = settings.behavior.max_diff_lines;
         let (lines, wall) = timed(iters("read-diff-par"), || {
-            let phase1: Vec<app::PairDiff> = pairs
+            let phase1: Vec<file_diff::PairDiff> = pairs
                 .par_iter()
-                .map(|p| app::read_and_diff(p, max_lines))
+                .map(|p| file_diff::read_and_diff(p, max_lines))
                 .collect();
             let lines: usize = phase1
                 .iter()
@@ -418,7 +418,7 @@ pub fn run(opts: &Options) {
                         )
                     } else {
                         let diff = diff_lines(old.content(), new.content());
-                        app::compose_diff_data(
+                        file_diff::compose_diff_data(
                             old,
                             new,
                             &diff,

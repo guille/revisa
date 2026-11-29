@@ -1,5 +1,6 @@
 pub mod diff;
 pub mod editor;
+pub mod file_diff;
 pub mod file_pair;
 pub mod file_tree;
 pub mod fold;
