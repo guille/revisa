@@ -300,6 +300,8 @@ pub struct AppState {
     pub sidebar_scroll_to_selected: bool,
     /// Rect of the diff view area (set after panel layout, used for scroll hit-testing).
     pub diff_rect: Option<eframe::egui::Rect>,
+    /// Part of `diff_rect` below the file header, where rows are drawn.
+    pub diff_content_rect: Option<eframe::egui::Rect>,
     /// Instrumentation: full-corpus searches handed to the pool.
     #[cfg(feature = "dev-tools")]
     pub search_dispatches: u32,
@@ -415,6 +417,7 @@ impl AppState {
             file_tree,
             sidebar_scroll_to_selected: true,
             diff_rect: None,
+            diff_content_rect: None,
             #[cfg(feature = "dev-tools")]
             search_dispatches: 0,
             #[cfg(feature = "dev-tools")]
@@ -956,10 +959,10 @@ impl AppState {
         (self.scroll.y / self.settings.behavior.line_height) as usize
     }
 
-    /// Number of rows that fit in the diff viewport.
-    /// None before the first panel layout, when `diff_rect` is still unset.
+    /// Number of fully visible rows below the diff header.
+    /// None before the first panel layout, when `diff_content_rect` is still unset.
     pub fn viewport_rows(&self) -> Option<usize> {
-        self.diff_rect.map(|r| {
+        self.diff_content_rect.map(|r| {
             (r.height() / self.settings.behavior.line_height)
                 .floor()
                 .max(1.0) as usize
@@ -1515,7 +1518,7 @@ mod tests {
     /// A viewport `rows` tall, in the row units `scroll_row` uses.
     fn set_viewport_rows(state: &mut AppState, rows: usize) {
         let height = rows as f32 * state.settings.behavior.line_height;
-        state.diff_rect = Some(eframe::egui::Rect::from_min_size(
+        state.diff_content_rect = Some(eframe::egui::Rect::from_min_size(
             eframe::egui::pos2(0.0, 0.0),
             eframe::egui::vec2(800.0, height),
         ));

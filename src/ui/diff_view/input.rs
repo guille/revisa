@@ -2,8 +2,6 @@ use crate::app::AppState;
 use crate::domain::fold::ResolvedRow;
 use eframe::egui;
 
-use super::estimate_viewport_rows_from_height;
-
 /// Scroll speed multiplier for mouse wheel.
 const SCROLL_SPEED: f32 = 3.0;
 /// Pixels per line unit for Line-type mouse wheel events.
@@ -113,13 +111,7 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
         } // end pointer_over_diff
 
         // Keyboard navigation.
-        let vp_rows = state.diff_rect.map_or(30, |r| {
-            estimate_viewport_rows_from_height(
-                r.height(),
-                line_height,
-                state.diff_view_ctx.panel_header_height,
-            )
-        });
+        let vp_rows = state.viewport_rows().unwrap_or(30);
         for event in &input.events {
             if let egui::Event::Key {
                 key,
@@ -267,17 +259,11 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
             return None;
         }
         let click_pos = input.pointer.interact_pos()?;
-        let diff_rect = state.diff_rect?;
-        if !diff_rect.contains(click_pos) {
+        let content_rect = state.diff_content_rect?;
+        if !content_rect.contains(click_pos) {
             return None;
         }
-        // Map click Y to a view-row index.
-        // The diff content starts below diff_rect.min.y by the panel header height.
-        let content_top = diff_rect.min.y + state.diff_view_ctx.panel_header_height;
-        let relative_y = click_pos.y - content_top + state.scroll.y % line_height;
-        if relative_y < 0.0 {
-            return None;
-        }
+        let relative_y = click_pos.y - content_rect.min.y + state.scroll.y % line_height;
         let view_row = state.scroll_row() + (relative_y / line_height) as usize;
         let diff_data = state.diff_cache.get(&state.selected_file())?;
         if view_row >= diff_data.fold_state.total_view_rows(state.diff_mode) {
@@ -329,13 +315,7 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
     }
 
     // Clamp scroll.
-    let vp_rows = state.diff_rect.map_or(30, |r| {
-        estimate_viewport_rows_from_height(
-            r.height(),
-            line_height,
-            state.diff_view_ctx.panel_header_height,
-        )
-    });
+    let vp_rows = state.viewport_rows().unwrap_or(30);
     state.clamp_scroll_y(total_rows, vp_rows);
 }
 
@@ -354,7 +334,6 @@ pub(super) fn drain_pending_wheel(ctx: &egui::Context, state: &mut AppState) {
 }
 
 pub(super) fn apply_momentum(ctx: &egui::Context, state: &mut AppState, total_rows: usize) {
-    let line_height = state.settings.behavior.line_height;
     // Don't apply momentum while there are active scroll events or pending wheel drain.
     let has_scroll_input = ctx.input(|i| {
         i.events
@@ -376,13 +355,7 @@ pub(super) fn apply_momentum(ctx: &egui::Context, state: &mut AppState, total_ro
     // Exponential decay.
     state.scroll.vy *= (-MOMENTUM_FRICTION * dt).exp();
 
-    let vp_rows = state.diff_rect.map_or(30, |r| {
-        estimate_viewport_rows_from_height(
-            r.height(),
-            line_height,
-            state.diff_view_ctx.panel_header_height,
-        )
-    });
+    let vp_rows = state.viewport_rows().unwrap_or(30);
     state.clamp_scroll_y(total_rows, vp_rows);
     ctx.request_repaint();
 }

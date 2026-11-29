@@ -136,14 +136,6 @@ pub fn resolve_auto_mode(ctx: &egui::Context, font_size: f32, diff_width: f32) -
     }
 }
 
-/// Estimate the number of fully visible rows from the diff panel height.
-/// Subtracts space for the panel header.
-fn estimate_viewport_rows_from_height(panel_h: f32, line_height: f32, header_height: f32) -> usize {
-    ((panel_h - header_height) / line_height)
-        .floor()
-        .clamp(1.0, 10_000.0) as usize
-}
-
 /// Render the scroll-synced diff panels.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     show_inner(ui, state, true);
@@ -215,7 +207,11 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
             // NOTE: We mutate state inside this render closure to capture diff_rect
             // and clamp scroll from within CentralPanel, where the available rect
             // accurately reflects space after sidebar and status bar panels.
-            state.diff_rect = Some(ui.available_rect_before_wrap());
+            let diff_rect = ui.available_rect_before_wrap();
+            state.diff_rect = Some(diff_rect);
+            state.diff_content_rect = Some(
+                diff_rect.with_min_y(diff_rect.min.y + state.diff_view_ctx.panel_header_height),
+            );
 
             // Header first: its actions (e.g. the mode toggle) apply before the
             // rest of the frame reads the mode. Always shown, even for placeholders.
@@ -227,13 +223,7 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
                 .total_view_rows(diff_mode);
 
             // Clamp scroll_y using the accurate rect.
-            let vp_rows = state.diff_rect.map_or(30, |r| {
-                estimate_viewport_rows_from_height(
-                    r.height(),
-                    line_height,
-                    state.diff_view_ctx.panel_header_height,
-                )
-            });
+            let vp_rows = state.viewport_rows().unwrap_or(30);
             state.clamp_scroll_y(total_rows, vp_rows);
 
             // If a centered-scroll was requested (e.g. goto-line), apply it now.
