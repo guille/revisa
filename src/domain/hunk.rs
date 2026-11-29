@@ -16,6 +16,19 @@ pub enum AlignedRow {
     RightOnly { right_line: usize },
 }
 
+impl AlignedRow {
+    /// Whether this row is part of a change (anything but an unmodified pair).
+    pub fn is_changed(&self) -> bool {
+        !matches!(
+            self,
+            AlignedRow::Both {
+                modified: false,
+                ..
+            }
+        )
+    }
+}
+
 /// A hunk is a contiguous group of changed rows (non-Equal) with optional
 /// surrounding context lines.
 #[derive(Debug, Clone)]
@@ -88,36 +101,15 @@ pub fn build_aligned_rows(ops: &[DiffOp]) -> Vec<AlignedRow> {
 /// Extract hunks from the aligned row map.
 /// A hunk is a maximal contiguous run of changed rows, extended by `context`
 /// equal rows on each side. Overlapping hunks are merged.
-pub fn extract_hunks(rows: &[AlignedRow], ops: &[DiffOp], context: usize) -> Vec<Hunk> {
-    // First, mark which rows come from changed ops.
-    let mut changed = vec![false; rows.len()];
-    let mut row_idx = 0;
-    for op in ops {
-        let count = match op {
-            DiffOp::Equal { old_range, .. } | DiffOp::Delete { old_range } => old_range.len(),
-            DiffOp::Insert { new_range } => new_range.len(),
-            DiffOp::Replace {
-                old_range,
-                new_range,
-            } => old_range.len().max(new_range.len()),
-        };
-        let is_change = !matches!(op, DiffOp::Equal { .. });
-        for i in 0..count {
-            if row_idx + i < changed.len() {
-                changed[row_idx + i] = is_change;
-            }
-        }
-        row_idx += count;
-    }
-
+pub fn extract_hunks(rows: &[AlignedRow], context: usize) -> Vec<Hunk> {
     // Find contiguous changed regions, extend by context, merge overlapping.
     let mut hunks = Vec::new();
     let mut i = 0;
     while i < rows.len() {
-        if changed[i] {
+        if rows[i].is_changed() {
             // Find end of changed region.
             let start = i;
-            while i < rows.len() && changed[i] {
+            while i < rows.len() && rows[i].is_changed() {
                 i += 1;
             }
             let end = i;
@@ -287,7 +279,7 @@ mod tests {
     fn test_extract_hunks_single() {
         let diff = diff_lines("a\nb\nc\nd\ne\n", "a\nB\nc\nd\ne\n");
         let rows = build_aligned_rows(&diff.ops);
-        let hunks = extract_hunks(&rows, &diff.ops, 1);
+        let hunks = extract_hunks(&rows, 1);
         assert_eq!(hunks.len(), 1);
         // Changed line is index 1 (b->B), with context=1: rows 0..3
         assert_eq!(hunks[0].row_range.start, 0);
@@ -299,7 +291,7 @@ mod tests {
         // Two close changes that merge with context
         let diff = diff_lines("a\nb\nc\nd\ne\n", "a\nB\nc\nD\ne\n");
         let rows = build_aligned_rows(&diff.ops);
-        let hunks = extract_hunks(&rows, &diff.ops, 1);
+        let hunks = extract_hunks(&rows, 1);
         // Changes at row 1 and row 3, with context=1 they overlap → single hunk
         assert_eq!(hunks.len(), 1);
     }
@@ -311,7 +303,7 @@ mod tests {
         let new = "a\nB\nc\nd\ne\nf\ng\nh\nI\nj\n";
         let diff = diff_lines(old, new);
         let rows = build_aligned_rows(&diff.ops);
-        let hunks = extract_hunks(&rows, &diff.ops, 1);
+        let hunks = extract_hunks(&rows, 1);
         assert_eq!(hunks.len(), 2);
     }
 
@@ -337,7 +329,7 @@ mod tests {
         let new = "a\nB\nc\nd\nE";
         let diff = diff_lines(old, new);
         let rows = build_aligned_rows(&diff.ops);
-        let hunks = extract_hunks(&rows, &diff.ops, 0);
+        let hunks = extract_hunks(&rows, 0);
         // Two separate changes: line 2 and line 5 — should be two hunks.
         assert_eq!(hunks.len(), 2);
         // Each hunk should be exactly 1 row (the changed row, no context).
@@ -354,7 +346,7 @@ mod tests {
         let new = "a\nB\nc\nd\nE\nf";
         let diff = diff_lines(old, new);
         let rows = build_aligned_rows(&diff.ops);
-        let hunks = extract_hunks(&rows, &diff.ops, 2);
+        let hunks = extract_hunks(&rows, 2);
         assert_eq!(hunks.len(), 1, "close changes should merge into one hunk");
         assert_eq!(hunks[0].row_range, 0..6);
     }
@@ -367,7 +359,7 @@ mod tests {
         let new = "a\nB\nc\nd\ne\nf\ng\nh\nI\nj";
         let diff = diff_lines(old, new);
         let rows = build_aligned_rows(&diff.ops);
-        let hunks = extract_hunks(&rows, &diff.ops, 2);
+        let hunks = extract_hunks(&rows, 2);
         assert_eq!(hunks.len(), 2, "far apart changes should stay separate");
     }
 }

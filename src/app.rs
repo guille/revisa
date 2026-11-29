@@ -1,5 +1,5 @@
 use crate::domain::diff::{
-    DiffStat, InlineSpan, LineDiff, diff_inline, diff_lines, diff_stat, leading_equal_lines,
+    DiffStat, LineDiff, diff_inline, diff_lines, diff_stat, leading_equal_lines,
 };
 use crate::domain::file_pair::FilePair;
 use crate::domain::file_tree::{FlatEntry, TreeNode, build_tree, flatten_tree};
@@ -1237,7 +1237,7 @@ pub fn compute_diff_from_contents_with_diff(
     let (old_content, new_content) = (old_lines.content(), new_lines.content());
     let diff = pre_diff.unwrap_or_else(|| diff_lines(old_content, new_content));
     let aligned_rows = build_aligned_rows(&diff.ops);
-    let hunks = extract_hunks(&aligned_rows, &diff.ops, HUNK_CONTEXT);
+    let hunks = extract_hunks(&aligned_rows, HUNK_CONTEXT);
 
     let (old_highlight, new_highlight) = highlighter.highlight_pair(
         old_content,
@@ -1283,14 +1283,8 @@ pub fn compute_diff_from_contents_with_diff(
                     default_fg,
                     diff_bg_colors,
                 );
-                if let Some((old_spans, _)) = inline.as_ref() {
-                    apply_inline_highlights_inplace(
-                        &mut styled_l,
-                        old_spans,
-                        true,
-                        inline_old_bg,
-                        inline_new_bg,
-                    );
+                if let Some((deleted, _)) = inline.as_ref() {
+                    apply_inline_highlights_inplace(&mut styled_l, deleted, inline_old_bg);
                 }
                 left_styled.push_row(&styled_l, &mut interner);
 
@@ -1311,14 +1305,8 @@ pub fn compute_diff_from_contents_with_diff(
                     default_fg,
                     diff_bg_colors,
                 );
-                if let Some((_, new_spans)) = inline.as_ref() {
-                    apply_inline_highlights_inplace(
-                        &mut styled_r,
-                        new_spans,
-                        false,
-                        inline_old_bg,
-                        inline_new_bg,
-                    );
+                if let Some((_, inserted)) = inline.as_ref() {
+                    apply_inline_highlights_inplace(&mut styled_r, inserted, inline_new_bg);
                 }
                 right_styled.push_row(&styled_r, &mut interner);
             }
@@ -1380,30 +1368,9 @@ pub fn compute_diff_from_contents_with_diff(
 /// Apply inline diff highlights in-place, splitting spans at highlight boundaries.
 fn apply_inline_highlights_inplace(
     styled: &mut Vec<StyledSpan>,
-    inline: &[InlineSpan],
-    is_old_side: bool,
-    inline_old_bg: [u8; 4],
-    inline_new_bg: [u8; 4],
+    highlight_ranges: &[std::ops::Range<usize>],
+    highlight_bg: [u8; 4],
 ) {
-    use crate::domain::diff::InlineTag;
-
-    let highlight_bg = if is_old_side {
-        inline_old_bg
-    } else {
-        inline_new_bg
-    };
-    let target_tag = if is_old_side {
-        InlineTag::Delete
-    } else {
-        InlineTag::Insert
-    };
-
-    let highlight_ranges: Vec<std::ops::Range<usize>> = inline
-        .iter()
-        .filter(|s| s.tag == target_tag)
-        .map(|s| s.range.clone())
-        .collect();
-
     if highlight_ranges.is_empty() {
         return;
     }
@@ -1413,7 +1380,7 @@ fn apply_inline_highlights_inplace(
         let mut remaining_start = span.range.start;
         let remaining_end = span.range.end;
 
-        for hr in &highlight_ranges {
+        for hr in highlight_ranges {
             if hr.end <= remaining_start || hr.start >= remaining_end {
                 continue;
             }

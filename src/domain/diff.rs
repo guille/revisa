@@ -114,22 +114,6 @@ pub fn diff_stat(ops: &[DiffOp]) -> DiffStat {
     DiffStat { added, deleted }
 }
 
-/// A single inline (word-level) change span within a line.
-/// Uses byte ranges into the original line string for zero-copy ergonomics.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InlineSpan {
-    pub tag: InlineTag,
-    /// Byte range into the source line.
-    pub range: Range<usize>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InlineTag {
-    Equal,
-    Delete,
-    Insert,
-}
-
 /// Minimum ratio of matching tokens to total tokens for inline refinement.
 /// Below this threshold, the lines are too different for word-level highlighting
 /// to be useful, so we skip it and treat the entire line as changed.
@@ -138,13 +122,12 @@ const INLINE_MIN_RATIO: f32 = 0.4;
 /// Lines longer than this get no inline diff (whole line treated as changed).
 const INLINE_MAX_LINE_BYTES: usize = 1_000;
 
-/// Compute word-level inline diff between an old line and a new line.
-/// Returns (old_spans, new_spans) where each span is a byte range into
-/// the respective input line, tagged as equal/delete/insert.
+/// Compute a word-level diff between an old line and a new line.
+/// Returns the byte ranges deleted from the old line and inserted into the new one.
 ///
-/// If the lines are too dissimilar (below `INLINE_MIN_RATIO`), returns empty
-/// spans so the caller can fall back to whole-line highlighting.
-pub fn diff_inline(old_line: &str, new_line: &str) -> (Vec<InlineSpan>, Vec<InlineSpan>) {
+/// If the lines are too dissimilar (below `INLINE_MIN_RATIO`), returns no
+/// ranges so the caller can fall back to whole-line highlighting.
+pub fn diff_inline(old_line: &str, new_line: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
     // Skip very long lines (minified content): tokenize + diff cost grows
     // with line length, and word-level highlights aren't readable there.
     if old_line.len() > INLINE_MAX_LINE_BYTES || new_line.len() > INLINE_MAX_LINE_BYTES {
@@ -162,45 +145,30 @@ pub fn diff_inline(old_line: &str, new_line: &str) -> (Vec<InlineSpan>, Vec<Inli
         return (Vec::new(), Vec::new());
     }
 
-    let mut old_spans = Vec::new();
-    let mut new_spans = Vec::new();
+    let mut deleted = Vec::new();
+    let mut inserted = Vec::new();
     let mut old_offset = 0usize;
     let mut new_offset = 0usize;
 
     for change in diff.iter_all_changes() {
-        let text = change.value();
-        let len = text.len();
+        let len = change.value().len();
         match change.tag() {
             ChangeTag::Equal => {
-                old_spans.push(InlineSpan {
-                    tag: InlineTag::Equal,
-                    range: old_offset..old_offset + len,
-                });
-                new_spans.push(InlineSpan {
-                    tag: InlineTag::Equal,
-                    range: new_offset..new_offset + len,
-                });
                 old_offset += len;
                 new_offset += len;
             }
             ChangeTag::Delete => {
-                old_spans.push(InlineSpan {
-                    tag: InlineTag::Delete,
-                    range: old_offset..old_offset + len,
-                });
+                deleted.push(old_offset..old_offset + len);
                 old_offset += len;
             }
             ChangeTag::Insert => {
-                new_spans.push(InlineSpan {
-                    tag: InlineTag::Insert,
-                    range: new_offset..new_offset + len,
-                });
+                inserted.push(new_offset..new_offset + len);
                 new_offset += len;
             }
         }
     }
 
-    (old_spans, new_spans)
+    (deleted, inserted)
 }
 
 /// Tokenize a line into words, whitespace runs, and individual punctuation.
@@ -336,43 +304,34 @@ mod tests {
         assert_eq!(diff.ops.len(), 5);
     }
 
+    /// The text `diff_inline` marks as deleted from `old` and inserted into `new`.
+    fn changed<'a>(old: &'a str, new: &'a str) -> [Vec<&'a str>; 2] {
+        let (deleted, inserted) = diff_inline(old, new);
+        let words = |line: &'a str, ranges: Vec<Range<usize>>| {
+            ranges.into_iter().map(|r| &line[r]).collect::<Vec<_>>()
+        };
+        [words(old, deleted), words(new, inserted)]
+    }
+
+    const NONE: Vec<&str> = Vec::new();
+
     #[test]
     fn test_inline_diff_word_change() {
-        let old = "hello world";
-        let new = "hello earth";
-        let (old_spans, new_spans) = diff_inline(old, new);
-        // old should have: "hello " equal, "world" delete
-        // new should have: "hello " equal, "earth" insert
-        assert!(
-            old_spans
-                .iter()
-                .any(|s| s.tag == InlineTag::Delete && &old[s.range.clone()] == "world")
-        );
-        assert!(
-            new_spans
-                .iter()
-                .any(|s| s.tag == InlineTag::Insert && &new[s.range.clone()] == "earth")
-        );
-        assert!(
-            old_spans
-                .iter()
-                .any(|s| s.tag == InlineTag::Equal && old[s.range.clone()].contains("hello"))
+        assert_eq!(
+            changed("hello world", "hello earth"),
+            [vec!["world"], vec!["earth"]]
         );
     }
 
     #[test]
     fn test_inline_diff_identical() {
-        let (old_spans, new_spans) = diff_inline("same text", "same text");
-        assert!(old_spans.iter().all(|s| s.tag == InlineTag::Equal));
-        assert!(new_spans.iter().all(|s| s.tag == InlineTag::Equal));
+        assert_eq!(changed("same text", "same text"), [NONE, NONE]);
     }
 
     #[test]
     fn test_inline_diff_completely_different() {
-        // Lines with no similarity should return empty spans (min_ratio guard).
-        let (old_spans, new_spans) = diff_inline("aaa", "zzz");
-        assert_eq!(old_spans, []);
-        assert_eq!(new_spans, []);
+        // Lines with no similarity get no inline ranges (min_ratio guard).
+        assert_eq!(changed("aaa", "zzz"), [NONE, NONE]);
     }
 
     #[test]
@@ -380,19 +339,40 @@ mod tests {
         // Minified-style lines skip inline diffing (length guard).
         let old = "x=1;".repeat(300);
         let new = format!("{old}y=2;");
-        let (old_spans, new_spans) = diff_inline(&old, &new);
-        assert_eq!(old_spans, []);
-        assert_eq!(new_spans, []);
+        assert_eq!(changed(&old, &new), [NONE, NONE]);
     }
 
     #[test]
-    fn test_inline_diff_ranges_cover_full_line() {
-        let old = "foo bar baz";
-        let new = "foo qux baz";
-        let (old_spans, _new_spans) = diff_inline(old, new);
-        // All spans' ranges should cover the full old line without gaps
-        let total: usize = old_spans.iter().map(|s| s.range.len()).sum();
-        assert_eq!(total, old.len());
+    fn test_inline_diff_offsets_past_equal_tokens() {
+        assert_eq!(
+            changed("foo bar baz qux", "foo BAR baz QUX!"),
+            [vec!["bar", "qux"], vec!["BAR", "QUX", "!"]]
+        );
+    }
+
+    #[test]
+    fn test_inline_diff_word_boundary() {
+        // Only "arg" vs "args" should differ, not "foo(arg:" as a whole.
+        assert_eq!(
+            changed("def foo(arg: str):", "def foo(args: str):"),
+            [vec!["arg"], vec!["args"]]
+        );
+    }
+
+    #[test]
+    fn test_inline_diff_function_arg() {
+        assert_eq!(
+            changed("print(arg)", "print(args)"),
+            [vec!["arg"], vec!["args"]]
+        );
+    }
+
+    #[test]
+    fn test_inline_diff_dotted_path() {
+        assert_eq!(
+            changed("print(os.environ)", "print(os.sys)"),
+            [vec!["environ"], vec!["sys"]]
+        );
     }
 
     #[test]
@@ -418,52 +398,6 @@ mod tests {
         let stat = diff_stat(&diff_lines(text, text).ops);
         assert_eq!(stat.added, 0);
         assert_eq!(stat.deleted, 0);
-    }
-
-    #[test]
-    fn test_inline_diff_word_boundary() {
-        // Only "arg" vs "args" should differ, not "foo(arg:" as a whole.
-        let (old_spans, _new_spans) = diff_inline("def foo(arg: str):", "def foo(args: str):");
-        let deleted: Vec<_> = old_spans
-            .iter()
-            .filter(|s| s.tag == InlineTag::Delete)
-            .collect();
-        assert_eq!(deleted.len(), 1);
-        assert_eq!(&"def foo(arg: str):"[deleted[0].range.clone()], "arg");
-    }
-
-    #[test]
-    fn test_inline_diff_function_arg() {
-        let (old_spans, new_spans) = diff_inline("print(arg)", "print(args)");
-        let deleted: Vec<_> = old_spans
-            .iter()
-            .filter(|s| s.tag == InlineTag::Delete)
-            .collect();
-        let inserted: Vec<_> = new_spans
-            .iter()
-            .filter(|s| s.tag == InlineTag::Insert)
-            .collect();
-        assert_eq!(deleted.len(), 1);
-        assert_eq!(&"print(arg)"[deleted[0].range.clone()], "arg");
-        assert_eq!(inserted.len(), 1);
-        assert_eq!(&"print(args)"[inserted[0].range.clone()], "args");
-    }
-
-    #[test]
-    fn test_inline_diff_dotted_path() {
-        let (old_spans, new_spans) = diff_inline("print(os.environ)", "print(os.sys)");
-        let deleted: Vec<_> = old_spans
-            .iter()
-            .filter(|s| s.tag == InlineTag::Delete)
-            .collect();
-        let inserted: Vec<_> = new_spans
-            .iter()
-            .filter(|s| s.tag == InlineTag::Insert)
-            .collect();
-        assert_eq!(deleted.len(), 1);
-        assert_eq!(&"print(os.environ)"[deleted[0].range.clone()], "environ");
-        assert_eq!(inserted.len(), 1);
-        assert_eq!(&"print(os.sys)"[inserted[0].range.clone()], "sys");
     }
 
     #[test]
