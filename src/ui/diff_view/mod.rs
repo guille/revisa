@@ -119,7 +119,7 @@ impl DiffViewCtx {
             } else {
                 egui::FontFamily::Monospace
             },
-            synthetic_bold_italic: !fv.has_bold_italic && fv.has_bold,
+            synthetic_bold_italic: !fv.has_bold_italic,
         }
     }
 }
