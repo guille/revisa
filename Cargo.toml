@@ -1,7 +1,10 @@
 [package]
 name    = "revisa"
-version = "1.2.3"
+version = "1.2.4"
 edition = "2024"
+
+[features]
+dev-tools = []
 
 [[bin]]
 name = "revisa"
@@ -31,9 +34,6 @@ toml       = { version = "1", default-features = false, features = ["parse", "se
 
 [dev-dependencies]
 tempfile = "3"
-
-[features]
-dev-tools = []
 
 [lints.clippy]
 all      = { level = "deny", priority = -1 }
