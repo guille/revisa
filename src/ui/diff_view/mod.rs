@@ -286,7 +286,14 @@ fn show_inner(
                 return (0.0, diff_mode);
             }
 
-            if state.diff_cache[&selected].binary {
+            let notice = if state.diff_cache[&selected].binary {
+                Some("Binary file contents not shown")
+            } else if state.diff_cache[&selected].failed {
+                Some("Couldn't compute this diff")
+            } else {
+                None
+            };
+            if let Some(notice) = notice {
                 let available = ui.available_size();
                 ui.allocate_ui_with_layout(
                     available,
@@ -294,7 +301,7 @@ fn show_inner(
                     |ui| {
                         ui.add_space((available.y / 2.0 - 20.0).max(0.0));
                         ui.label(
-                            egui::RichText::new("Binary file contents not shown")
+                            egui::RichText::new(notice)
                                 .size(16.0)
                                 .color(egui::Color32::from_gray(0xAA))
                                 .italics(),

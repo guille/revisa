@@ -132,6 +132,8 @@ pub struct FileDiffData {
     pub too_large_message: Option<String>,
     /// Whether this file is binary (non-UTF-8 content).
     pub binary: bool,
+    /// Whether computing this file's diff panicked.
+    pub failed: bool,
     /// Fold state for collapsing unchanged regions.
     pub fold_state: FoldState,
 }
@@ -196,6 +198,23 @@ impl FileDiffData {
             styles: vec![],
             too_large_message: Some(msg.to_string()),
             binary: false,
+            failed: false,
+            fold_state: FoldState::new(&[], &[], fold_ctx, fold_exp, fold_rh),
+        }
+    }
+
+    pub fn failed_placeholder(fold_ctx: usize, fold_exp: usize, fold_rh: usize) -> Self {
+        Self {
+            old_lines: Arc::new(LineIndex::empty()),
+            new_lines: Arc::new(LineIndex::empty()),
+            aligned_rows: Arc::new(vec![]),
+            hunks: vec![],
+            left_styled: StyledRows::default(),
+            right_styled: StyledRows::default(),
+            styles: vec![],
+            too_large_message: None,
+            binary: false,
+            failed: true,
             fold_state: FoldState::new(&[], &[], fold_ctx, fold_exp, fold_rh),
         }
     }
@@ -211,6 +230,7 @@ impl FileDiffData {
             styles: vec![],
             too_large_message: None,
             binary: true,
+            failed: false,
             fold_state: FoldState::new(&[], &[], fold_ctx, fold_exp, fold_rh),
         }
     }
@@ -473,6 +493,7 @@ pub fn compose_diff_data(
         styles: interner.finish(),
         too_large_message: None,
         binary: false,
+        failed: false,
         fold_state,
     }
 }
@@ -551,6 +572,7 @@ pub(crate) mod test_support {
             styles: Vec::new(),
             too_large_message: None,
             binary: false,
+            failed: false,
         }
     }
 }

@@ -540,6 +540,7 @@ mod tests {
             styles: Vec::new(),
             too_large_message: None,
             binary: false,
+            failed: false,
         }
     }
 

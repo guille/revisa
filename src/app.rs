@@ -70,6 +70,20 @@ enum BgMsg {
     Forced(usize, FileDiffData, Option<DiffStat>),
     /// Whole-corpus search results for the query they were computed for.
     Search(String, HashMap<usize, Vec<SearchMatch>>),
+    /// The in-flight search panicked.
+    SearchFailed,
+}
+
+/// Runs a background job, turning a panic into `None` so one bad file can't stall
+/// the load or take down the app. The default hook has already reported the panic.
+fn recover<T>(job: impl FnOnce() -> T) -> Option<T> {
+    // Jobs share only immutable state, so nothing is left half-updated.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).ok()
+}
+
+fn failed_diff_data(settings: &crate::domain::settings::Settings) -> FileDiffData {
+    let b = &settings.behavior;
+    FileDiffData::failed_placeholder(b.fold_context, b.fold_expand_step, b.fold_row_height)
 }
 
 /// Sending half of the background channel; every send also wakes the UI.
@@ -85,7 +99,7 @@ impl BgSender {
         // driving the frame loop at full rate just for the progress text.
         let delay = match msg {
             BgMsg::Loaded(..) => Duration::from_millis(100),
-            BgMsg::Forced(..) | BgMsg::Search(..) => Duration::ZERO,
+            BgMsg::Forced(..) | BgMsg::Search(..) | BgMsg::SearchFailed => Duration::ZERO,
         };
         if self.tx.send(msg).is_ok()
             && let Some(ctx) = &self.ctx
@@ -304,7 +318,8 @@ impl AppState {
                         let Some(read) = cached else {
                             return; // already built in phase 2
                         };
-                        let data = file_diff_data(&pairs[i], read, &hl, &bg_settings);
+                        let data = recover(|| file_diff_data(&pairs[i], read, &hl, &bg_settings))
+                            .unwrap_or_else(|| failed_diff_data(&bg_settings));
                         bg.send(BgMsg::Loaded(i, data));
                     });
             });
@@ -340,10 +355,13 @@ impl AppState {
         let bg = self.bg_tx.clone();
 
         rayon::spawn(move || {
-            // Unlimited: force-compute exists to diff files over the limit.
-            let read = read_and_diff(&pair, 0);
-            let stat = read.stat;
-            let data = file_diff_data(&pair, read, &hl, &settings);
+            let (data, stat) = recover(|| {
+                // Unlimited: force-compute exists to diff files over the limit.
+                let read = read_and_diff(&pair, 0);
+                let stat = read.stat;
+                (file_diff_data(&pair, read, &hl, &settings), stat)
+            })
+            .unwrap_or_else(|| (failed_diff_data(&settings), None));
             bg.send(BgMsg::Forced(idx, data, stat));
         });
     }
@@ -378,6 +396,8 @@ impl AppState {
                     }
                 }
                 BgMsg::Search(query, file_results) => search_result = Some((query, file_results)),
+                // Frees the single-flight slot; a pending dispatch then runs below.
+                BgMsg::SearchFailed => self.search.searching = false,
             }
         }
         if stats_backfilled {
@@ -455,11 +475,16 @@ impl AppState {
         let bg = self.bg_tx.clone();
 
         rayon::spawn(move || {
-            let results: HashMap<usize, Vec<SearchMatch>> = file_data
-                .par_iter()
-                .map(|(idx, data)| (*idx, compute_file_matches(*idx, data, &query)))
-                .collect();
-            bg.send(BgMsg::Search(query, results));
+            let results: Option<HashMap<usize, Vec<SearchMatch>>> = recover(|| {
+                file_data
+                    .par_iter()
+                    .map(|(idx, data)| (*idx, compute_file_matches(*idx, data, &query)))
+                    .collect()
+            });
+            bg.send(match results {
+                Some(results) => BgMsg::Search(query, results),
+                None => BgMsg::SearchFailed,
+            });
         });
     }
 
@@ -1248,6 +1273,7 @@ mod tests {
                 styles: vec![],
                 too_large_message: None,
                 binary: false,
+                failed: false,
                 fold_state: crate::domain::fold::FoldState::new(&[], &[], 3, 5, 20),
             },
         );
@@ -1428,5 +1454,24 @@ mod tests {
         s.poll_background();
         assert!(!s.search.searching);
         assert_eq!(s.search.total_matches(), 1);
+    }
+
+    #[test]
+    fn recover_turns_a_panic_into_none() {
+        assert_eq!(recover(|| 7), Some(7));
+        assert_eq!(recover(|| -> i32 { panic!("boom") }), None);
+    }
+
+    #[test]
+    fn poll_search_failed_frees_the_slot_for_a_pending_dispatch() {
+        let mut s = make_state(&["a.rs"]);
+        s.search.query = "x".into();
+        s.search.searching = true;
+        s.search.pending_dispatch_at = Some(std::time::Instant::now());
+        s.bg_tx.send(BgMsg::SearchFailed);
+        s.poll_background();
+        // Dispatched rather than re-armed behind a search that will never land.
+        assert!(s.search.pending_dispatch_at.is_none());
+        assert!(s.search.searching);
     }
 }
