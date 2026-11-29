@@ -256,14 +256,21 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
         }
     }
 
-    // Draw semi-transparent scrim backdrop.
+    // The scrim claims the whole screen so nothing below it takes input;
+    // clicking it cancels like Escape.
     let screen_rect = ctx.content_rect();
-    egui::Area::new(egui::Id::unique("picker_scrim"))
+    let scrim_clicked = egui::Area::new(egui::Id::unique("picker_scrim"))
         .anchor(egui::Align2::LEFT_TOP, [0.0, 0.0])
         .order(egui::Order::Middle)
         .show(ctx, |ui| {
             ui.painter().rect_filled(screen_rect, 0.0, SCRIM_COLOR);
-        });
+            ui.allocate_rect(screen_rect, egui::Sense::CLICK).clicked()
+        })
+        .inner;
+    if scrim_clicked {
+        picker.cancel(state);
+        return true;
+    }
 
     // Render the overlay.
     let screen_rect = ctx.content_rect();
