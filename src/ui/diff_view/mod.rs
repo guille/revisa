@@ -138,16 +138,23 @@ pub fn resolve_auto_mode(ctx: &egui::Context, font_size: f32, diff_width: f32) -
 }
 
 /// Render the scroll-synced diff panels.
-pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
-    show_inner(ui, state, true);
+/// Returns true when the header asked to open the quick picker.
+pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) -> bool {
+    show_inner(ui, state, picker_open, true)
 }
 
 /// Render the diff panels without handling input (used when picker is active).
-pub fn show_no_input(ui: &mut egui::Ui, state: &mut AppState) {
-    show_inner(ui, state, false);
+/// Returns true when the header asked to open the quick picker.
+pub fn show_no_input(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) -> bool {
+    show_inner(ui, state, picker_open, false)
 }
 
-fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: bool) {
+fn show_inner(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    picker_open: bool,
+    handle_input_enabled: bool,
+) -> bool {
     let ctx = ui.ctx().clone();
 
     // Calibrate glyph measurement once (font doesn't change at runtime).
@@ -174,7 +181,7 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
             input::handle_input(&ctx, state, 0);
         }
         show_loading_spinner(ui);
-        return;
+        return false;
     }
 
     // Finish a goto-line / search navigation that was waiting for this diff.
@@ -197,11 +204,12 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
     // Re-check: if selected file changed during input handling and diff isn't ready, bail to loading.
     if !state.diff_cache.contains_key(&state.selected_file()) {
         show_loading_spinner(ui);
-        return;
+        return false;
     }
 
     let selected = state.selected_file();
 
+    let mut open_picker = false;
     let resp = egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(state.diff_view_ctx.gutter_bg))
         .show(ui, |ui| {
@@ -217,7 +225,7 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
             // Header first: its actions (e.g. the mode toggle) apply before the
             // rest of the frame reads the mode. Always shown, even for placeholders.
             let full_width = ui.available_size().x;
-            render_header_and_dispatch(ui, state, selected, &vctx);
+            open_picker = render_header_and_dispatch(ui, state, selected, &vctx, picker_open);
             let diff_mode = state.diff_mode;
             let total_rows = state.diff_cache[&selected]
                 .fold_state
@@ -384,9 +392,9 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
     {
         render_h_scrollbar(ui, state, diff_rect, diff_mode);
     }
+    open_picker
 }
 
-/// Render the unified file header bar and dispatch its actions (copy, picker, mode toggle, etc).
 /// Rebuild the header string cache if the selection changed.
 fn ensure_header_cache(state: &mut AppState, selected: usize, nf: bool) {
     if state.header_cache.file_idx == Some(selected) {
@@ -426,12 +434,15 @@ fn ensure_header_cache(state: &mut AppState, selected: usize, nf: bool) {
     };
 }
 
+/// Render the unified file header bar and dispatch its actions (copy, mode toggle, etc).
+/// Returns whether the picker icon was clicked, which only the caller can act on.
 fn render_header_and_dispatch(
     ui: &mut egui::Ui,
     state: &mut AppState,
     selected: usize,
     vctx: &DiffViewCtx,
-) {
+    picker_open: bool,
+) -> bool {
     ensure_header_cache(state, selected, vctx.nf);
     let file_kind = state.file_pairs[selected].kind;
     let editor_configured = state.editor_cmd.is_some();
@@ -448,15 +459,12 @@ fn render_header_and_dispatch(
         state.diff_mode,
         editor_configured,
         state.search.open && state.sidebar_visible,
-        state.picker_open,
+        picker_open,
         &state.settings.keybinds,
     );
     if header_actions.copy_clicked {
         ui.ctx().copy_text(state.header_cache.filename.clone());
         state.copied_at = Some(std::time::Instant::now());
-    }
-    if header_actions.picker_clicked {
-        state.pending_open_picker = true;
     }
     if header_actions.search_clicked {
         state.toggle_search();
@@ -475,6 +483,7 @@ fn render_header_and_dispatch(
                 .request_repaint_after(std::time::Duration::from_secs_f32(remaining));
         }
     }
+    header_actions.picker_clicked
 }
 
 /// How long the "copied to clipboard" feedback icon is shown.

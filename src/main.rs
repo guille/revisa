@@ -273,9 +273,15 @@ fn run_diff(left: PathBuf, right: PathBuf, config: Option<PathBuf>, filter_uncha
                 settings,
                 font_variants,
             );
+            let auto_diff_mode_pending = state.settings.behavior.default_diff_mode
+                == domain::settings::DiffModePreference::Auto;
             Ok(Box::new(RevisaApp {
                 state,
                 picker: ui::quick_picker::QuickPicker::new(),
+                ppi_stable_frames: 0,
+                last_ppi: 0.0,
+                sidebar_generation: 0,
+                auto_diff_mode_pending,
                 default_sidebar_pct: domain::settings::Settings::default().behavior.sidebar_width,
             }))
         }),
@@ -437,6 +443,19 @@ const PPI_STABLE_THRESHOLD: u8 = 2;
 struct RevisaApp {
     state: app::AppState,
     picker: ui::quick_picker::QuickPicker,
+    /// Consecutive frames where `pixels_per_point` has been stable.
+    /// Rendering is deferred until this reaches a threshold, avoiding the
+    /// layout shift caused by winit's Wayland backend reporting an incorrect
+    /// initial scale factor.
+    ppi_stable_frames: u8,
+    /// Last observed native pixels-per-point (used to detect DPI changes).
+    last_ppi: f32,
+    /// Salt for the sidebar's id; bumped on DPI changes so egui drops its
+    /// persisted width, which was computed in the old scale's points.
+    sidebar_generation: u32,
+    /// One-shot: `default_diff_mode = "auto"` awaits resolution on the first
+    /// rendered frame (once window geometry is trustworthy).
+    auto_diff_mode_pending: bool,
     /// Default sidebar width percentage (used when sidebar_width is set to 0).
     default_sidebar_pct: f32,
 }
@@ -463,21 +482,20 @@ impl eframe::App for RevisaApp {
             .get(&raw_input.viewport_id)
             .and_then(|v| v.native_pixels_per_point);
         match ppi {
-            Some(ppi) if (self.state.last_ppi - ppi).abs() > f32::EPSILON => {
-                self.state.last_ppi = ppi;
-                self.state.ppi_stable_frames = 0;
+            Some(ppi) if (self.last_ppi - ppi).abs() > f32::EPSILON => {
+                self.last_ppi = ppi;
+                self.ppi_stable_frames = 0;
                 // Shaped galleys embed glyph metrics for the old scale.
                 self.state.galley_cache.borrow_mut().clear();
-                self.state.sidebar_generation = self.state.sidebar_generation.wrapping_add(1);
+                self.sidebar_generation = self.sidebar_generation.wrapping_add(1);
             }
             Some(_) => {
-                self.state.ppi_stable_frames = self.state.ppi_stable_frames.saturating_add(1);
+                self.ppi_stable_frames = self.ppi_stable_frames.saturating_add(1);
             }
             // Platform doesn't report native ppi (e.g. some X11 setups).
             // Skip the warmup — there's no ppi instability to handle.
             None => {
-                self.state.ppi_stable_frames =
-                    self.state.ppi_stable_frames.max(PPI_STABLE_THRESHOLD);
+                self.ppi_stable_frames = self.ppi_stable_frames.max(PPI_STABLE_THRESHOLD);
             }
         }
     }
@@ -489,7 +507,7 @@ impl eframe::App for RevisaApp {
         // On Wayland with HiDPI, winit reports ppi=1.0 for the first 1-2 frames
         // before the compositor provides the actual value.  Rendering during this
         // period produces a visible layout shift when the viewport resizes.
-        if self.state.ppi_stable_frames < PPI_STABLE_THRESHOLD {
+        if self.ppi_stable_frames < PPI_STABLE_THRESHOLD {
             ctx.request_repaint();
             let bg = self.state.settings.colors.bg_app.to_egui();
             root_ui.painter().rect_filled(root_ui.max_rect(), 0.0, bg);
@@ -518,8 +536,8 @@ impl eframe::App for RevisaApp {
 
         // Resolve default_diff_mode = "auto" on the first rendered frame, once
         // window geometry is trustworthy (post ppi-stabilization).
-        if self.state.auto_diff_mode_pending {
-            self.state.auto_diff_mode_pending = false;
+        if self.auto_diff_mode_pending {
+            self.auto_diff_mode_pending = false;
             let sidebar_w = if self.state.sidebar_visible {
                 sidebar_default.clamp(ui::file_list::SIDEBAR_MIN_WIDTH, sidebar_max)
             } else {
@@ -598,11 +616,6 @@ impl eframe::App for RevisaApp {
             if toggle_sidebar && !self.picker.is_open() {
                 self.state.sidebar_visible.toggle();
             }
-            // Deferred picker open from header icon click.
-            if self.state.pending_open_picker && !self.picker.is_open() {
-                self.state.pending_open_picker = false;
-                self.picker.open(&self.state);
-            }
         }
 
         // If picker is open, it takes priority for input.
@@ -611,16 +624,16 @@ impl eframe::App for RevisaApp {
         } else {
             ui::quick_picker::show(&ctx, &mut self.state, &mut self.picker)
         };
-        self.state.picker_open = self.picker.is_open();
+        let picker_open = self.picker.is_open();
 
         if self.state.sidebar_visible {
-            egui::Panel::left(("file_list", self.state.sidebar_generation))
+            egui::Panel::left(("file_list", self.sidebar_generation))
                 .default_size(sidebar_default)
                 .min_size(ui::file_list::SIDEBAR_MIN_WIDTH)
                 .max_size(sidebar_max)
                 .show(root_ui, |ui| {
                     if self.state.search.open {
-                        ui::search_panel::show(ui, &mut self.state);
+                        ui::search_panel::show(ui, &mut self.state, picker_open);
                     } else {
                         ui::file_list::show(ui, &mut self.state);
                     }
@@ -645,10 +658,14 @@ impl eframe::App for RevisaApp {
                 });
             });
 
-        if !picker_active && !self.state.help_open && !self.state.review_complete.show {
-            ui::diff_view::show(root_ui, &mut self.state);
-        } else {
-            ui::diff_view::show_no_input(root_ui, &mut self.state);
+        let open_picker =
+            if !picker_active && !self.state.help_open && !self.state.review_complete.show {
+                ui::diff_view::show(root_ui, &mut self.state, picker_open)
+            } else {
+                ui::diff_view::show_no_input(root_ui, &mut self.state, picker_open)
+            };
+        if open_picker && !self.state.help_open {
+            self.picker.open(&self.state);
         }
 
         // Review-complete modal overlay.

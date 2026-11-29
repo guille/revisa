@@ -15,7 +15,7 @@ const SELECTED_BG: egui::Color32 = egui::Color32::from_rgb(0x26, 0x4F, 0x78);
 const MAX_PREVIEW_CHARS: usize = 120;
 
 /// Render the search sidebar panel.
-pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
+pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
     let sidebar_font_size = (state.settings.font.size * UI_FONT_RATIO).round();
     let row_height = sidebar_font_size + 7.0;
 
@@ -40,7 +40,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
 
         // Escape closes search. Re-request focus if Enter surrendered it,
         // but not if the picker just opened (it should steal focus).
-        if (response.has_focus() || response.lost_focus()) && !state.picker_open {
+        if (response.has_focus() || response.lost_focus()) && !picker_open {
             let escape_pressed = ui.input(|i| {
                 i.events.iter().any(|e| {
                     matches!(

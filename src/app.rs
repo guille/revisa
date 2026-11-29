@@ -63,7 +63,6 @@ pub struct ReviewCompletePopup {
 type ForceComputeResult = (FileDiffData, Option<DiffStat>);
 
 /// Top-level application state shared between all UI panels.
-#[allow(clippy::struct_excessive_bools)]
 pub struct AppState {
     pub file_pairs: Vec<FilePair>,
     pub review_state: ReviewState,
@@ -119,20 +118,6 @@ pub struct AppState {
     pub editor_cmd: Option<String>,
     /// Timestamp when the path was last copied to clipboard (for feedback indicator).
     pub copied_at: Option<std::time::Instant>,
-    /// Deferred picker open request (set by header icon click, consumed by main loop).
-    pub pending_open_picker: bool,
-    /// Whether the quick picker overlay is currently open.
-    pub picker_open: bool,
-    /// Consecutive frames where `pixels_per_point` has been stable.
-    /// Rendering is deferred until this reaches a threshold, avoiding the
-    /// layout shift caused by winit's Wayland backend reporting an incorrect
-    /// initial scale factor.
-    pub ppi_stable_frames: u8,
-    /// Last observed native pixels-per-point (used to detect DPI changes).
-    pub last_ppi: f32,
-    /// Salt for the sidebar's id; bumped on DPI changes so egui drops its
-    /// persisted width, which was computed in the old scale's points.
-    pub sidebar_generation: u32,
     /// Directories excluded from the UI (relative path prefixes).
     pub excluded_dirs: Vec<std::path::PathBuf>,
     /// Per-file exclusion bitset (indexed by file_pairs index). Rebuilt on exclusion change.
@@ -147,9 +132,6 @@ pub struct AppState {
     pub cached_total_deleted: usize,
     /// Current diff display mode (side-by-side or unified).
     pub diff_mode: crate::domain::fold::DiffMode,
-    /// One-shot: `default_diff_mode = "auto"` awaits resolution on the first
-    /// rendered frame (once window geometry is trustworthy).
-    pub auto_diff_mode_pending: bool,
     /// Review-complete popup state.
     pub review_complete: ReviewCompletePopup,
     /// Search state for Ctrl+F find-in-diff.
@@ -223,11 +205,6 @@ impl AppState {
                 .or_else(|| std::env::var("VISUAL").ok())
                 .or_else(|| std::env::var("EDITOR").ok()),
             copied_at: None,
-            pending_open_picker: false,
-            picker_open: false,
-            ppi_stable_frames: 0,
-            last_ppi: 0.0,
-            sidebar_generation: 0,
             excluded_dirs: Vec::new(),
             excluded_files: vec![false; file_pairs_len],
             cached_visible_count: file_pairs_len,
@@ -239,8 +216,6 @@ impl AppState {
                 // Auto starts side-by-side provisionally; resolved before first render.
                 _ => DiffMode::SideBySide,
             },
-            auto_diff_mode_pending: settings.behavior.default_diff_mode
-                == crate::domain::settings::DiffModePreference::Auto,
             review_complete: ReviewCompletePopup::default(),
             highlighter,
             settings,
