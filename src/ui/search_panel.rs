@@ -414,7 +414,7 @@ fn expose_and_center(state: &mut AppState, idx: usize, data_row: usize) {
         // Convert data_row to view_row and set pending_center_row.
         if let Some(view_row) = diff_data
             .fold_state
-            .data_to_view_row_for_mode(data_row, state.diff_mode)
+            .data_to_view_row(data_row, state.diff_mode)
         {
             state.scroll.pending_center_row = Some(view_row);
         }

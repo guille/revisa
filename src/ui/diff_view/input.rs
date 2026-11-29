@@ -1,5 +1,5 @@
 use crate::app::AppState;
-use crate::domain::fold::{DiffMode, ResolvedRow, Segment};
+use crate::domain::fold::ResolvedRow;
 use eframe::egui;
 
 use super::estimate_viewport_rows_from_height;
@@ -183,13 +183,11 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                     if let Some(diff_data) = state.diff_cache.get(&state.selected_file()) {
                         let current_data_row = diff_data
                             .fold_state
-                            .view_row_to_data_row_for_mode(state.scroll_row(), state.diff_mode);
+                            .view_row_to_data_row(state.scroll_row(), state.diff_mode);
                         if let Some(view_row) =
                             crate::domain::hunk::next_hunk_row(&diff_data.hunks, current_data_row)
                                 .and_then(|dr| {
-                                    diff_data
-                                        .fold_state
-                                        .data_to_view_row_for_mode(dr, state.diff_mode)
+                                    diff_data.fold_state.data_to_view_row(dr, state.diff_mode)
                                 })
                         {
                             state.scroll_to_row(view_row);
@@ -199,13 +197,11 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                     if let Some(diff_data) = state.diff_cache.get(&state.selected_file()) {
                         let current_data_row = diff_data
                             .fold_state
-                            .view_row_to_data_row_for_mode(state.scroll_row(), state.diff_mode);
+                            .view_row_to_data_row(state.scroll_row(), state.diff_mode);
                         if let Some(view_row) =
                             crate::domain::hunk::prev_hunk_row(&diff_data.hunks, current_data_row)
                                 .and_then(|dr| {
-                                    diff_data
-                                        .fold_state
-                                        .data_to_view_row_for_mode(dr, state.diff_mode)
+                                    diff_data.fold_state.data_to_view_row(dr, state.diff_mode)
                                 })
                         {
                             state.scroll_to_row(view_row);
@@ -300,18 +296,14 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
         }
         let view_row = state.scroll_row() + (relative_y / line_height) as usize;
         let diff_data = state.diff_cache.get(&state.selected_file())?;
-        if view_row
-            >= diff_data
-                .fold_state
-                .total_view_rows_for_mode(state.diff_mode)
-        {
+        if view_row >= diff_data.fold_state.total_view_rows(state.diff_mode) {
             return None;
         }
-        let resolved = match state.diff_mode {
-            DiffMode::SideBySide => diff_data.fold_state.resolve_view_row(view_row),
-            DiffMode::Unified => diff_data.fold_state.resolve_unified_view_row(view_row).0,
-        };
-        match resolved {
+        match diff_data
+            .fold_state
+            .resolve_view_row(view_row, state.diff_mode)
+            .0
+        {
             ResolvedRow::ExpandUp { fold_id, .. } => Some((fold_id, true)),
             ResolvedRow::ExpandDown { fold_id, .. } => Some((fold_id, false)),
             ResolvedRow::Data(_) => None,
@@ -323,26 +315,18 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
         let anchor_view = state.scroll_row();
         let sub_pixel = state.scroll.y % line_height;
         let anchor_data = state.diff_cache.get(&state.selected_file()).and_then(|d| {
-            let resolved = match state.diff_mode {
-                DiffMode::SideBySide => d.fold_state.resolve_view_row(anchor_view),
-                DiffMode::Unified => d.fold_state.resolve_unified_view_row(anchor_view).0,
-            };
-            match resolved {
+            match d
+                .fold_state
+                .resolve_view_row(anchor_view, state.diff_mode)
+                .0
+            {
                 ResolvedRow::Data(idx) => Some(idx),
                 _ => None,
             }
         });
 
         if let Some(diff_data) = state.diff_cache.get_mut(&state.selected_file()) {
-            // For single-row folds (small hidden region), expand fully.
-            let is_small = diff_data.fold_state.segments().iter().any(|s| {
-                matches!(s, Segment::Fold { fold_id: fid, hidden_count, show_expand_up: true, show_expand_down: false, .. }
-                    if *fid == fold_id && *hidden_count <= state.settings.behavior.fold_expand_step)
-            });
-            if is_small {
-                diff_data.fold_state.expand_up(fold_id);
-                diff_data.fold_state.expand_down(fold_id);
-            } else if is_up {
+            if is_up {
                 diff_data.fold_state.expand_up(fold_id);
             } else {
                 diff_data.fold_state.expand_down(fold_id);
@@ -351,10 +335,10 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
 
         // Restore scroll position.
         if let Some(new_view) = anchor_data.and_then(|data_idx| {
-            state.diff_cache.get(&state.selected_file()).and_then(|d| {
-                d.fold_state
-                    .data_to_view_row_for_mode(data_idx, state.diff_mode)
-            })
+            state
+                .diff_cache
+                .get(&state.selected_file())
+                .and_then(|d| d.fold_state.data_to_view_row(data_idx, state.diff_mode))
         }) {
             state.scroll.y = new_view as f32 * line_height + sub_pixel;
         }

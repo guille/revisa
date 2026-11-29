@@ -721,7 +721,7 @@ fn goto_line_in_current_file(state: &mut AppState, line: usize) {
     // Map to view row and scroll (centered).
     if let Some(view_row) = diff_data
         .fold_state
-        .data_to_view_row_for_mode(data_idx, state.diff_mode)
+        .data_to_view_row(data_idx, state.diff_mode)
     {
         state.scroll.pending_center_row = Some(view_row);
     }

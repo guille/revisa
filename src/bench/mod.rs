@@ -514,7 +514,7 @@ pub fn run(opts: &Options) {
                         b.fold_expand_step,
                         b.fold_row_height,
                     );
-                    black_box(fs.total_view_rows_unified());
+                    black_box(fs.total_view_rows(crate::domain::fold::DiffMode::Unified));
                 }
             }
         });

@@ -51,7 +51,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
     let total_rows_cached = state
         .diff_cache
         .get(&state.selected_file())
-        .map(|d| d.fold_state.total_view_rows_for_mode(state.diff_mode));
+        .map(|d| d.fold_state.total_view_rows(state.diff_mode));
     let hunk_key = (
         state.selected_file(),
         state.scroll_row(),
@@ -229,9 +229,9 @@ fn hunk_label(state: &AppState, vp_rows: usize) -> String {
     let mode = state.diff_mode;
     let scroll_data_row = diff_data
         .fold_state
-        .view_row_to_data_row_for_mode(state.scroll_row(), mode);
-    let total_view_rows = diff_data.fold_state.total_view_rows_for_mode(mode);
-    let bottom_data_row = diff_data.fold_state.view_row_to_data_row_for_mode(
+        .view_row_to_data_row(state.scroll_row(), mode);
+    let total_view_rows = diff_data.fold_state.total_view_rows(mode);
+    let bottom_data_row = diff_data.fold_state.view_row_to_data_row(
         (state.scroll_row() + vp_rows).min(total_view_rows.saturating_sub(1)),
         mode,
     );

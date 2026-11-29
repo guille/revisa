@@ -2,7 +2,7 @@ mod header;
 mod input;
 
 use crate::app::{AppState, FileDiffData};
-use crate::domain::fold::{DiffMode, FoldState, Segment, UnifiedSubRow};
+use crate::domain::fold::{DiffMode, FoldControls, FoldState, Segment, UnifiedSubRow};
 use crate::domain::hunk::AlignedRow;
 use crate::domain::settings::Settings;
 use crate::highlight::{PackedSpan, SpanStyle, StyledRows};
@@ -51,8 +51,6 @@ pub struct DiffViewCtx {
     pub(super) gutter_bg: egui::Color32,
     pub(super) fg_gutter_added: egui::Color32,
     pub(super) fg_gutter_removed: egui::Color32,
-    pub(super) fold_row_height: usize,
-    pub(super) fold_expand_step: usize,
     /// Computed height of the unified header bar (line_height + inner margin + stroke).
     pub(super) panel_header_height: f32,
     /// Horizontal scroll step in pixels (derived from font_size).
@@ -96,8 +94,6 @@ impl DiffViewCtx {
             gutter_bg: s.colors.bg_app.to_egui(),
             fg_gutter_added: s.colors.fg_gutter_added.to_egui(),
             fg_gutter_removed: s.colors.fg_gutter_removed.to_egui(),
-            fold_row_height: s.behavior.fold_row_height,
-            fold_expand_step: s.behavior.fold_expand_step,
             // Header height: inner content (line_height) + inner_margin (4+4) + stroke (1).
             panel_header_height: s.behavior.line_height + 9.0,
             // Horizontal scroll: ~5 characters per step.
@@ -196,7 +192,7 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
     let diff_mode = state.diff_mode;
     let total_rows = state.diff_cache[&state.selected_file()]
         .fold_state
-        .total_view_rows_for_mode(diff_mode);
+        .total_view_rows(diff_mode);
     // Handle keyboard and scroll input (may change selected_file).
     if handle_input_enabled {
         input::handle_input(&ctx, state, total_rows);
@@ -217,7 +213,7 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
     // Input may have switched the file or toggled the mode.
     let total_rows = state.diff_cache[&state.selected_file()]
         .fold_state
-        .total_view_rows_for_mode(state.diff_mode);
+        .total_view_rows(state.diff_mode);
 
     let selected = state.selected_file();
 
@@ -326,7 +322,7 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
             let diff_mode = state.diff_mode;
             // Recalculate total_rows in case diff_mode was toggled by header click.
             let diff_data = &state.diff_cache[&selected];
-            let total_rows = diff_data.fold_state.total_view_rows_for_mode(diff_mode);
+            let total_rows = diff_data.fold_state.total_view_rows(diff_mode);
             let scroll_row = state.scroll_row();
             let scroll_start = scroll_row;
             let scroll_end = (scroll_start + visible_lines).min(total_rows);
@@ -419,7 +415,7 @@ fn apply_pending_goto_line(state: &mut AppState) {
             diff_data.fold_state.expose_data_row(data_idx);
             if let Some(view_row) = diff_data
                 .fold_state
-                .data_to_view_row_for_mode(data_idx, state.diff_mode)
+                .data_to_view_row(data_idx, state.diff_mode)
             {
                 state.scroll.pending_center_row = Some(view_row);
             }
@@ -759,6 +755,7 @@ struct FoldRowCtx<'a> {
     pub(super) left_x: f32,
     pub(super) y: f32,
     pub(super) panel_width: f32,
+    pub(super) height: f32,
     pub(super) vctx: &'a DiffViewCtx,
 }
 
@@ -774,6 +771,8 @@ struct FoldSegmentCtx<'a> {
     full_painter: &'a egui::Painter,
     vctx: &'a DiffViewCtx,
     nf: bool,
+    /// View rows per fold bar, from the fold state so layout matches row mapping.
+    fold_row_height: usize,
 }
 
 /// Render both diff panels with spanning fold bars.
@@ -850,10 +849,11 @@ fn render_diff_content(
         full_painter: &full_painter,
         vctx,
         nf,
+        fold_row_height: fold_state.fold_row_height(),
     };
 
     for seg in fold_state.segments() {
-        let h = seg.height(vctx.fold_row_height);
+        let h = fold_state.segment_height(seg, DiffMode::SideBySide);
 
         if view_row + h <= scroll_start {
             view_row += h;
@@ -933,21 +933,9 @@ fn render_diff_content(
                 }
             }
             Segment::Fold {
-                hidden_count,
-                show_expand_up,
-                show_expand_down,
-                label,
-                ..
+                controls, label, ..
             } => {
-                render_fold_segment(
-                    *hidden_count,
-                    *show_expand_up,
-                    *show_expand_down,
-                    label,
-                    view_row,
-                    &mut visual_idx,
-                    &fold_seg_ctx,
-                );
+                render_fold_segment(*controls, label, view_row, &mut visual_idx, &fold_seg_ctx);
             }
         }
 
@@ -1019,10 +1007,11 @@ fn render_diff_content_unified(
         full_painter: &full_painter,
         vctx,
         nf,
+        fold_row_height: fold_state.fold_row_height(),
     };
 
     for seg in fold_state.segments() {
-        let seg_height = fold_state.unified_segment_height(seg);
+        let seg_height = fold_state.segment_height(seg, DiffMode::Unified);
 
         if view_row + seg_height <= scroll_start {
             view_row += seg_height;
@@ -1131,21 +1120,9 @@ fn render_diff_content_unified(
                 }
             }
             Segment::Fold {
-                hidden_count,
-                show_expand_up,
-                show_expand_down,
-                label,
-                ..
+                controls, label, ..
             } => {
-                render_fold_segment(
-                    *hidden_count,
-                    *show_expand_up,
-                    *show_expand_down,
-                    label,
-                    view_row,
-                    &mut visual_idx,
-                    &fold_seg_ctx,
-                );
+                render_fold_segment(*controls, label, view_row, &mut visual_idx, &fold_seg_ctx);
             }
         }
 
@@ -1159,30 +1136,26 @@ fn render_diff_content_unified(
 
 /// Render a fold segment (expand-up / expand-down bars). Shared between SBS and unified modes.
 fn render_fold_segment(
-    hidden_count: usize,
-    show_expand_up: bool,
-    show_expand_down: bool,
+    controls: FoldControls,
     label: &str,
     seg_view_start: usize,
     visual_idx: &mut usize,
     ctx: &FoldSegmentCtx,
 ) {
     let skip = ctx.scroll_start.saturating_sub(seg_view_start);
-    let is_single =
-        show_expand_up && !show_expand_down && hidden_count <= ctx.vctx.fold_expand_step;
 
-    let frh = ctx.vctx.fold_row_height;
+    let frh = ctx.fold_row_height;
     let mut local_row = 0usize;
-    if show_expand_up {
+    if controls.has_up_bar() {
         if local_row + frh > skip && *visual_idx < ctx.view_rows_count {
             let visible_offset = skip.saturating_sub(local_row);
             let y = ctx.top_left.y + *visual_idx as f32 * ctx.line_height
                 - ctx.scroll_y_offset
                 - visible_offset as f32 * ctx.line_height;
-            let (icon, text) = if is_single {
-                (icon_fold_single(ctx.nf), label)
+            let icon = if controls == FoldControls::Single {
+                icon_fold_single(ctx.nf)
             } else {
-                (icon_fold_up(ctx.nf), label)
+                icon_fold_up(ctx.nf)
             };
             render_fold_row(
                 &FoldRowCtx {
@@ -1190,17 +1163,18 @@ fn render_fold_segment(
                     left_x: ctx.top_left.x,
                     y,
                     panel_width: ctx.full_width,
+                    height: frh as f32 * ctx.line_height,
                     vctx: ctx.vctx,
                 },
                 icon,
-                text,
+                label,
                 ctx.hover_pos,
             );
             *visual_idx += frh.saturating_sub(visible_offset);
         }
         local_row += frh;
     }
-    if show_expand_down && local_row + frh > skip && *visual_idx < ctx.view_rows_count {
+    if controls.has_down_bar() && local_row + frh > skip && *visual_idx < ctx.view_rows_count {
         let visible_offset = skip.saturating_sub(local_row);
         let y = ctx.top_left.y + *visual_idx as f32 * ctx.line_height
             - ctx.scroll_y_offset
@@ -1211,6 +1185,7 @@ fn render_fold_segment(
                 left_x: ctx.top_left.x,
                 y,
                 panel_width: ctx.full_width,
+                height: frh as f32 * ctx.line_height,
                 vctx: ctx.vctx,
             },
             icon_fold_down(ctx.nf),
@@ -1605,10 +1580,10 @@ fn render_fold_row(fctx: &FoldRowCtx, icon: &str, text: &str, hover_pos: Option<
         left_x,
         y,
         panel_width,
+        height: fold_height,
         vctx,
     } = fctx;
-    let (left_x, y, panel_width) = (*left_x, *y, *panel_width);
-    let fold_height = vctx.fold_row_height as f32 * vctx.line_height;
+    let (left_x, y, panel_width, fold_height) = (*left_x, *y, *panel_width, *fold_height);
     // Background.
     let row_rect =
         egui::Rect::from_min_size(egui::pos2(left_x, y), egui::vec2(panel_width, fold_height));

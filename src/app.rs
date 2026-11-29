@@ -928,14 +928,12 @@ impl AppState {
     /// None when the diff isn't available yet or the file has no new-side lines.
     fn editor_target_line(&self) -> Option<usize> {
         let diff_data = self.diff_cache.get(&self.selected_file)?;
-        let total_view_rows = diff_data
-            .fold_state
-            .total_view_rows_for_mode(self.diff_mode);
+        let total_view_rows = diff_data.fold_state.total_view_rows(self.diff_mode);
         let line_at = |view_row| {
             diff_data.data_row_to_line(
                 diff_data
                     .fold_state
-                    .view_row_to_data_row_for_mode(view_row, self.diff_mode),
+                    .view_row_to_data_row(view_row, self.diff_mode),
             )
         };
 
@@ -1021,10 +1019,10 @@ impl AppState {
         if let Some(diff_data) = self.diff_cache.get(&self.selected_file) {
             let data_row = diff_data
                 .fold_state
-                .view_row_to_data_row_for_mode(scroll_row, old_mode);
+                .view_row_to_data_row(scroll_row, old_mode);
             let new_view_row = diff_data
                 .fold_state
-                .data_to_view_row_for_mode(data_row, new_mode)
+                .data_to_view_row(data_row, new_mode)
                 .unwrap_or(0);
             self.scroll.y = new_view_row as f32 * self.settings.behavior.line_height;
         }
