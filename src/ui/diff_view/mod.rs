@@ -187,10 +187,9 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
     // Finish a goto-line / search navigation that was waiting for this diff.
     state.apply_pending_reveal();
 
-    let diff_mode = state.diff_mode;
     let total_rows = state.diff_cache[&state.selected_file()]
         .fold_state
-        .total_view_rows(diff_mode);
+        .total_view_rows(state.diff_mode);
     // Handle keyboard and scroll input (may change selected_file).
     if handle_input_enabled {
         input::handle_input(&ctx, state, total_rows);
@@ -207,10 +206,6 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
         show_loading_spinner(ui);
         return;
     }
-    // Input may have switched the file or toggled the mode.
-    let total_rows = state.diff_cache[&state.selected_file()]
-        .fold_state
-        .total_view_rows(state.diff_mode);
 
     let selected = state.selected_file();
 
@@ -221,6 +216,15 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
             // and clamp scroll from within CentralPanel, where the available rect
             // accurately reflects space after sidebar and status bar panels.
             state.diff_rect = Some(ui.available_rect_before_wrap());
+
+            // Header first: its actions (e.g. the mode toggle) apply before the
+            // rest of the frame reads the mode. Always shown, even for placeholders.
+            let full_width = ui.available_size().x;
+            render_header_and_dispatch(ui, state, selected, &vctx);
+            let diff_mode = state.diff_mode;
+            let total_rows = state.diff_cache[&selected]
+                .fold_state
+                .total_view_rows(diff_mode);
 
             // Clamp scroll_y using the accurate rect.
             let vp_rows = state.diff_rect.map_or(30, |r| {
@@ -242,12 +246,6 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
             // Derive scroll position.
             let scroll_y_offset = state.scroll.y % line_height;
             let scroll_x = state.scroll.x;
-
-            // Render unified header spanning both panels (always shown, even for
-            // binary/too-large/loading placeholders).
-            let available = ui.available_size();
-            let full_width = available.x;
-            render_header_and_dispatch(ui, state, selected, &vctx, diff_mode);
 
             // Borrow diff data immutably for rendering.
             // If file is too large, show a centered message with a "Calculate anyway" button.
@@ -286,7 +284,7 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
                         }
                     },
                 );
-                return 0.0;
+                return (0.0, diff_mode);
             }
 
             if state.diff_cache[&selected].binary {
@@ -304,7 +302,7 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
                         );
                     },
                 );
-                return 0.0;
+                return (0.0, diff_mode);
             }
 
             let available = ui.available_size();
@@ -314,11 +312,7 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
                 .clamp(0.0, 10_000.0) as usize
                 + 2;
 
-            // Re-read diff_mode after potential toggle.
-            let diff_mode = state.diff_mode;
-            // Recalculate total_rows in case diff_mode was toggled by header click.
             let diff_data = &state.diff_cache[&selected];
-            let total_rows = diff_data.fold_state.total_view_rows(diff_mode);
             let scroll_row = state.scroll_row();
             let scroll_start = scroll_row;
             let scroll_end = (scroll_start + visible_lines).min(total_rows);
@@ -330,7 +324,7 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
                 state.settings.colors.bg_search_match.to_egui(),
                 state.settings.colors.bg_search_match_current.to_egui(),
             );
-            match diff_mode {
+            let max_galley = match diff_mode {
                 DiffMode::SideBySide => {
                     let separator_width = 1.0;
                     let panel_width = ((full_width - separator_width) / 2.0).max(100.0);
@@ -372,8 +366,10 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
                     },
                     full_width,
                 ),
-            }
+            };
+            (max_galley, diff_mode)
         });
+    let (max_galley, diff_mode) = resp.inner;
 
     // Use measured galley widths for precise scroll clamping.
     let text_area = match diff_mode {
@@ -388,7 +384,6 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
             fw - UNIFIED_GUTTER_WIDTH - TEXT_RIGHT_PAD
         }
     };
-    let max_galley = resp.inner;
     // Allow scrolling until the longest line has TEXT_RIGHT_PAD of breathing room.
     state.scroll.max_x = (max_galley + TEXT_RIGHT_PAD - text_area).max(0.0);
 
@@ -445,7 +440,6 @@ fn render_header_and_dispatch(
     state: &mut AppState,
     selected: usize,
     vctx: &DiffViewCtx,
-    diff_mode: DiffMode,
 ) {
     ensure_header_cache(state, selected, vctx.nf);
     let file_kind = state.file_pairs[selected].kind;
@@ -460,7 +454,7 @@ fn render_header_and_dispatch(
         cached.mode_tooltip.as_deref(),
         state.copied_at,
         vctx,
-        diff_mode,
+        state.diff_mode,
         editor_configured,
         state.search.open && state.sidebar_visible,
         state.picker_open,
