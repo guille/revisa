@@ -382,8 +382,11 @@ impl AppState {
                 BgMsg::Forced(idx, data, stat) => {
                     had_new = true;
                     self.force_computing.remove(&idx);
-                    self.diff_cache.insert(idx, data);
-                    self.galley_cache.borrow_mut().invalidate_file(idx);
+                    // The file may have been excluded while it was computing.
+                    if !self.is_file_excluded(idx) {
+                        self.diff_cache.insert(idx, data);
+                        self.galley_cache.borrow_mut().invalidate_file(idx);
+                    }
                     // Backfill the stat phase 1 skipped for over-limit files.
                     if stat.is_some() && self.diff_stats.get(idx).is_some_and(Option::is_none) {
                         self.diff_stats[idx] = stat;
@@ -1468,5 +1471,16 @@ mod tests {
         assert!(s.force_computing.is_empty());
         assert!(s.diff_stats[1].is_none());
         assert!(s.diff_cache[&0].failed && s.diff_cache[&1].failed);
+    }
+
+    #[test]
+    fn poll_forced_skips_files_excluded_while_computing() {
+        let mut s = make_state(&["src/a.rs", "b.rs"]);
+        s.force_computing.insert(0);
+        s.exclude_dir(Path::new("src"));
+        s.bg_tx.send(BgMsg::Forced(0, make_diff_data(vec![]), None));
+        s.poll_background();
+        assert!(s.force_computing.is_empty());
+        assert!(!s.diff_cache.contains_key(&0));
     }
 }
