@@ -139,11 +139,11 @@ fn builder_to_nodes(map: BTreeMap<TreeKey, DirBuilder>) -> Vec<TreeNode> {
 }
 
 /// Flatten the tree into a list of visible entries for rendering.
-pub fn flatten_tree(roots: &[TreeNode], depth: usize) -> Vec<FlatEntry> {
+pub fn flatten_tree(roots: &[TreeNode]) -> Vec<FlatEntry> {
     let mut result = Vec::new();
     flatten_recursive(
         roots,
-        depth,
+        0,
         &mut Vec::new(),
         &mut std::path::PathBuf::new(),
         &mut result,
@@ -256,7 +256,7 @@ mod tests {
         let paths: Vec<(usize, &Path)> =
             vec![(0, Path::new("src/main.rs")), (1, Path::new("README.md"))];
         let tree = build_tree(&paths);
-        let flat = flatten_tree(&tree, 0);
+        let flat = flatten_tree(&tree);
         // Alphabetical: README.md (depth 0), src/ (depth 0), main.rs (depth 1)
         assert_eq!(flat.len(), 3);
         assert_eq!(flat[0].depth, 0);
@@ -274,7 +274,7 @@ mod tests {
         let mut tree = build_tree(&paths);
         // Collapse src/ (now at index 1 after README.md).
         toggle_dir(&mut tree, &[1]);
-        let flat = flatten_tree(&tree, 0);
+        let flat = flatten_tree(&tree);
         // Only: README.md, src/ (collapsed)
         assert_eq!(flat.len(), 2);
     }
@@ -300,7 +300,7 @@ mod tests {
     fn test_deeply_nested() {
         let paths: Vec<(usize, &Path)> = vec![(0, Path::new("a/b/c/d.rs"))];
         let tree = build_tree(&paths);
-        let flat = flatten_tree(&tree, 0);
+        let flat = flatten_tree(&tree);
         // a/ (0), b/ (1), c/ (2), d.rs (3)
         assert_eq!(flat.len(), 4);
         assert_eq!(flat[3].depth, 3);
@@ -314,7 +314,7 @@ mod tests {
     fn test_empty_input() {
         let tree = build_tree(&[]);
         assert!(tree.is_empty());
-        let flat = flatten_tree(&tree, 0);
+        let flat = flatten_tree(&tree);
         assert!(flat.is_empty());
     }
 }

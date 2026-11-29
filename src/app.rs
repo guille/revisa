@@ -219,7 +219,7 @@ impl AppState {
             sidebar_visible: settings.behavior.sidebar_width > 0.0,
             help_open: false,
             diff_stats,
-            flat_tree_cache: flatten_tree(&file_tree, 0),
+            flat_tree_cache: flatten_tree(&file_tree),
             file_tree,
             sidebar_scroll_to_selected: true,
             diff_rect: None,
@@ -639,7 +639,7 @@ impl AppState {
 
     /// Invalidate and rebuild the flattened tree cache (call after toggle_dir).
     pub fn rebuild_flat_tree(&mut self) {
-        self.flat_tree_cache = flatten_tree(&self.file_tree, 0);
+        self.flat_tree_cache = flatten_tree(&self.file_tree);
     }
 
     /// Select a file by index. Resets scroll position.
