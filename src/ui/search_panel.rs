@@ -55,11 +55,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             });
 
             if escape_pressed {
-                state.search.open = false;
-                if state.search.sidebar_was_hidden {
-                    state.sidebar_visible = false;
-                    state.search.sidebar_was_hidden = false;
-                }
+                state.close_search();
                 return;
             }
 

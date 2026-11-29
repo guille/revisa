@@ -130,23 +130,7 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
             {
                 // Ctrl+F: toggle search sidebar.
                 if kb.find.matches_strict(*key, *modifiers) {
-                    state.search.open.toggle();
-                    if state.search.open {
-                        state.search.needs_focus = true;
-                        // Remember if the sidebar was hidden so we can restore on close.
-                        state.search.sidebar_was_hidden = !state.sidebar_visible;
-                        state.sidebar_visible = true;
-                        // Trigger background search if query is non-empty.
-                        if !state.search.query.is_empty() {
-                            state.dispatch_background_search();
-                        }
-                    } else {
-                        // Restore sidebar visibility if it was hidden before search.
-                        if state.search.sidebar_was_hidden {
-                            state.sidebar_visible = false;
-                            state.search.sidebar_was_hidden = false;
-                        }
-                    }
+                    state.toggle_search();
                     continue;
                 }
 

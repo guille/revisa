@@ -879,6 +879,34 @@ impl AppState {
         }
     }
 
+    /// Open the search sidebar, showing the sidebar if it was hidden.
+    pub fn open_search(&mut self) {
+        self.search.open = true;
+        self.search.needs_focus = true;
+        self.search.sidebar_was_hidden = !self.sidebar_visible;
+        self.sidebar_visible = true;
+        if !self.search.query.is_empty() {
+            self.dispatch_background_search();
+        }
+    }
+
+    /// Close the search sidebar, hiding the sidebar again if search opened it.
+    pub fn close_search(&mut self) {
+        self.search.open = false;
+        if self.search.sidebar_was_hidden {
+            self.sidebar_visible = false;
+            self.search.sidebar_was_hidden = false;
+        }
+    }
+
+    pub fn toggle_search(&mut self) {
+        if self.search.open {
+            self.close_search();
+        } else {
+            self.open_search();
+        }
+    }
+
     /// Current top visible row index (derived from scroll_y).
     pub fn scroll_row(&self) -> usize {
         (self.scroll.y / self.settings.behavior.line_height) as usize
@@ -1616,6 +1644,21 @@ mod tests {
         s.show_file_at(1, 0.0, 0.0);
         assert!(s.search.render_map().contains_key(&3));
         assert!(!s.search.render_map().contains_key(&7));
+    }
+
+    #[test]
+    fn closing_search_restores_sidebar_visibility() {
+        let mut s = make_state(&["a.rs"]);
+        s.sidebar_visible = false;
+        s.toggle_search();
+        assert!(s.search.open && s.sidebar_visible);
+        s.toggle_search();
+        assert!(!s.search.open && !s.sidebar_visible);
+
+        s.sidebar_visible = true;
+        s.open_search();
+        s.close_search();
+        assert!(s.sidebar_visible);
     }
 
     #[test]

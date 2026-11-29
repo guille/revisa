@@ -494,18 +494,7 @@ fn render_header_and_dispatch(
         state.pending_open_picker = true;
     }
     if header_actions.search_clicked {
-        state.search.open.toggle();
-        if state.search.open {
-            state.search.needs_focus = true;
-            state.search.sidebar_was_hidden = !state.sidebar_visible;
-            state.sidebar_visible = true;
-            if !state.search.query.is_empty() {
-                state.dispatch_background_search();
-            }
-        } else if state.search.sidebar_was_hidden {
-            state.sidebar_visible = false;
-            state.search.sidebar_was_hidden = false;
-        }
+        state.toggle_search();
     }
     if header_actions.toggle_mode_clicked {
         state.toggle_diff_mode();
