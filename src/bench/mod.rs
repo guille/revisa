@@ -185,7 +185,7 @@ pub fn run(opts: &Options) {
         ));
     }
 
-    // read-diff: read contents + Myers line diff, sequential (phase-1 cost
+    // read-diff: read contents + Histogram line diff, sequential (phase-1 cost
     // per file; the app runs this on rayon, sequential is stabler to compare).
     let mut read_data: Vec<ReadPair> = Vec::new();
     if want_read {

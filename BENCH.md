@@ -14,7 +14,7 @@ mise run bench -- --left DIR --right DIR  # external corpus (no rename scoring)
 | Stage | Measures |
 |---|---|
 | `walk` | Directory scan + pairing + rename detection. `candidates` = deleted × added before detection; `precision`/`recall` score detected renames against the generated ground truth. |
-| `read-diff` | Read contents + Myers line diff, sequential (per-file phase-1 cost). |
+| `read-diff` | Read contents + Histogram line diff, sequential (per-file phase-1 cost). |
 | `highlight-init` | Syntax dump + theme load. |
 | `highlight` | Raw syntect throughput, every side parsed independently, broken out per extension. |
 | `highlight-pair` | The app's highlight path: both sides of a pair, parsing the common leading run once. Compare against `highlight` for what prefix sharing buys. `parsed_lines` = lines syntect sees today; `floor_lines` = lines it would see if every equal run were parsed once (states assumed to re-converge with the text); `rejoin_lines` = the gap; `equal_runs` = join points a re-sync would pay for. Broken out per edit shape. |

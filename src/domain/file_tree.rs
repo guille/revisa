@@ -7,7 +7,7 @@ pub enum TreeNode {
     Dir {
         /// Directory name (just the component, not full path).
         name: String,
-        /// Children sorted by name, directories first, then files.
+        /// Children sorted by name, with directories and files interleaved.
         children: Vec<TreeNode>,
         /// Whether this directory is expanded in the UI.
         expanded: bool,
@@ -49,9 +49,8 @@ pub enum FlatEntryKind {
     },
 }
 
-/// Key for BTreeMap that sorts dirs and files separately while keeping
-/// alphabetical order within each group. Files sort after dirs with the
-/// same name (the `is_file` bool: false < true).
+/// BTreeMap key: children sort by name, directories and files interleaved.
+/// A file sorts after a directory with the same name (`is_file`: false < true).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct TreeKey {
     name: String,

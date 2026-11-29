@@ -180,8 +180,7 @@ impl Highlighter {
 
     /// Load syntax set. Priority: user cache > embedded bundle.
     fn load_syntax_set() -> SyntaxSet {
-        // 1. Try user's custom cache (built with `revisa build-cache`,
-        //    which also incorporates bat's syntaxes if available).
+        // 1. Try user's custom cache (built with `revisa build-cache`).
         if let Some(ss) = cache::load_syntax_cache() {
             return ss;
         }

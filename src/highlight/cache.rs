@@ -74,11 +74,11 @@ fn bat_cache_dir() -> PathBuf {
     base.join("bat")
 }
 
-/// Build the user's syntax cache from bat (if available) + bundled + user extras.
+/// Build the user's syntax cache from the bundled set + user extras.
 ///
 /// Load order (last-added wins in syntect's `.rev()` lookup):
 /// 1. Bundled syntaxes (base)
-/// 2. Bat's syntax cache (if present and enabled — wider language coverage)
+/// 2. Bat's syntax cache (currently disabled, see [`BAT_SYNTAXES_ENABLED`])
 /// 3. User's `.sublime-syntax` files from `syntaxes_dir` (highest priority)
 ///
 /// The compiled cache is written to [`syntax_cache_path()`], unless it would add
