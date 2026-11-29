@@ -23,9 +23,6 @@ pub struct SearchMatch {
     pub byte_range: Range<usize>,
 }
 
-/// Background search results: (query, per-file matches).
-pub type BgSearchResults = Option<(String, HashMap<usize, Vec<SearchMatch>>)>;
-
 /// How long to wait after a query edit before searching.
 const QUERY_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(200);
 /// Minimum spacing between the re-searches triggered by files finishing their diff.

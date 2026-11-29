@@ -4,11 +4,14 @@ use crate::domain::file_pair::FilePair;
 use crate::domain::file_tree::{FlatEntry, TreeNode, build_tree, flatten_tree};
 use crate::domain::fold::DiffMode;
 use crate::domain::review_state::ReviewState;
+use crate::domain::search::SearchMatch;
 use crate::highlight::Highlighter;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::Duration;
 
 /// Font variant availability, populated by `configure_fonts` at startup.
 #[derive(Clone, Copy)]
@@ -59,8 +62,38 @@ pub struct ReviewCompletePopup {
     pub was_open: bool,
 }
 
-/// Force-compute result: full diff data plus the stat phase 1 may have skipped.
-type ForceComputeResult = (FileDiffData, Option<DiffStat>);
+/// Results handed back from background workers to the UI thread.
+enum BgMsg {
+    /// A file's diff from the initial background load.
+    Loaded(usize, FileDiffData),
+    /// A "Calculate anyway" diff, plus the stat phase 1 may have skipped.
+    Forced(usize, FileDiffData, Option<DiffStat>),
+    /// Whole-corpus search results for the query they were computed for.
+    Search(String, HashMap<usize, Vec<SearchMatch>>),
+}
+
+/// Sending half of the background channel; every send also wakes the UI.
+#[derive(Clone)]
+struct BgSender {
+    tx: Sender<BgMsg>,
+    ctx: Option<eframe::egui::Context>,
+}
+
+impl BgSender {
+    fn send(&self, msg: BgMsg) {
+        // Load completions get a deadline so a burst shares one repaint instead of
+        // driving the frame loop at full rate just for the progress text.
+        let delay = match msg {
+            BgMsg::Loaded(..) => Duration::from_millis(100),
+            BgMsg::Forced(..) | BgMsg::Search(..) => Duration::ZERO,
+        };
+        if self.tx.send(msg).is_ok()
+            && let Some(ctx) = &self.ctx
+        {
+            ctx.request_repaint_after(delay);
+        }
+    }
+}
 
 /// Top-level application state shared between all UI panels.
 pub struct AppState {
@@ -98,8 +131,9 @@ pub struct AppState {
     /// against `search_dispatches` is whole-corpus work computed and then discarded.
     #[cfg(feature = "dev-tools")]
     pub search_applies: u32,
-    /// Background diff computation results channel.
-    bg_results: std::sync::mpsc::Receiver<(usize, FileDiffData)>,
+    /// Background work hands its results back through this channel.
+    bg_tx: BgSender,
+    bg_rx: Receiver<BgMsg>,
     /// Number of files fully computed (for progress display).
     pub files_computed: usize,
     /// Application settings (loaded from config file).
@@ -136,14 +170,8 @@ pub struct AppState {
     pub review_complete: ReviewCompletePopup,
     /// Search state for Ctrl+F find-in-diff.
     pub search: crate::domain::search::SearchState,
-    /// Background search results channel (query, per-file results).
-    bg_search_results: Arc<Mutex<crate::domain::search::BgSearchResults>>,
-    /// egui context for requesting repaints from background threads.
-    ctx: Option<eframe::egui::Context>,
     /// File indices currently being force-computed (prevents duplicate spawns).
     pub force_computing: HashSet<usize>,
-    /// Receivers for force-computed diff results (file index + one-shot channel).
-    force_receivers: Vec<(usize, std::sync::mpsc::Receiver<ForceComputeResult>)>,
 }
 
 impl AppState {
@@ -157,9 +185,8 @@ impl AppState {
         diff_view_ctx: crate::ui::diff_view::DiffViewCtx,
         diff_cache: HashMap<usize, FileDiffData>,
         diff_stats: Vec<Option<DiffStat>>,
-        bg_results: std::sync::mpsc::Receiver<(usize, FileDiffData)>,
+        (bg_tx, bg_rx): (BgSender, Receiver<BgMsg>),
         files_computed: usize,
-        ctx: Option<eframe::egui::Context>,
     ) -> Self {
         let total_added: usize = diff_stats.iter().flatten().map(|s| s.added).sum();
         let total_deleted: usize = diff_stats.iter().flatten().map(|s| s.deleted).sum();
@@ -192,7 +219,8 @@ impl AppState {
             search_dispatches: 0,
             #[cfg(feature = "dev-tools")]
             search_applies: 0,
-            bg_results,
+            bg_tx,
+            bg_rx,
             files_computed,
             diff_view_ctx,
             galley_cache: std::cell::RefCell::new(crate::ui::diff_view::GalleyCache::default()),
@@ -220,10 +248,7 @@ impl AppState {
             highlighter,
             settings,
             search: crate::domain::search::SearchState::default(),
-            bg_search_results: Arc::new(Mutex::new(None)),
-            ctx,
             force_computing: HashSet::new(),
-            force_receivers: Vec::new(),
         }
     }
 
@@ -262,14 +287,15 @@ impl AppState {
             }
         }
 
-        let (bg_tx, bg_results) = std::sync::mpsc::channel();
+        let (tx, bg_rx) = std::sync::mpsc::channel();
+        let bg_tx = BgSender { tx, ctx: Some(ctx) };
         let files_computed = diff_cache.len();
 
         if file_pairs.len() > 1 {
             let hl = Arc::clone(&highlighter);
             let pairs: Vec<FilePair> = file_pairs.clone();
             let bg_settings = settings.clone();
-            let bg_ctx = ctx.clone();
+            let bg = bg_tx.clone();
             std::thread::spawn(move || {
                 cached_contents
                     .into_par_iter()
@@ -279,11 +305,7 @@ impl AppState {
                             return; // already built in phase 2
                         };
                         let data = file_diff_data(&pairs[i], read, &hl, &bg_settings);
-                        let _ = bg_tx.send((i, data));
-                        // Deadline instead of immediate: completions within the
-                        // window share one repaint, so the load doesn't drive
-                        // the frame loop at full rate just for the progress text.
-                        bg_ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                        bg.send(BgMsg::Loaded(i, data));
                     });
             });
         }
@@ -299,9 +321,8 @@ impl AppState {
             diff_view_ctx,
             diff_cache,
             diff_stats,
-            bg_results,
+            (bg_tx, bg_rx),
             files_computed,
-            Some(ctx),
         )
     }
 
@@ -313,75 +334,60 @@ impl AppState {
         }
         self.force_computing.insert(idx);
 
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.force_receivers.push((idx, rx));
-
         let pair = self.file_pairs[idx].clone();
         let hl = Arc::clone(&self.highlighter);
         let settings = self.settings.clone();
-        let ctx = self.ctx.clone();
+        let bg = self.bg_tx.clone();
 
         rayon::spawn(move || {
             // Unlimited: force-compute exists to diff files over the limit.
             let read = read_and_diff(&pair, 0);
             let stat = read.stat;
             let data = file_diff_data(&pair, read, &hl, &settings);
-            let _ = tx.send((data, stat));
-            if let Some(ctx) = ctx {
-                ctx.request_repaint();
-            }
+            bg.send(BgMsg::Forced(idx, data, stat));
         });
     }
 
-    /// Drain any completed background diff results into the cache.
+    /// Drain completed background work into the UI state.
     pub fn poll_background(&mut self) {
         let mut had_new = false;
-        while let Ok((idx, data)) = self.bg_results.try_recv() {
-            had_new = true;
-            self.files_computed += 1;
-            // Don't cache results for excluded files.
-            if !self.is_file_excluded(idx) {
-                // Never rendered before, so it has no galleys to invalidate.
-                self.diff_cache.insert(idx, data);
-            }
-        }
-
-        // Poll force-compute receivers (one-shot channels for "Calculate anyway").
         let mut stats_backfilled = false;
-        self.force_receivers.retain(|(idx, rx)| {
-            match rx.try_recv() {
-                Ok((data, stat)) => {
+        // Single-flight dispatch means at most one; applied after the drain so it
+        // sees every diff that landed this frame.
+        let mut search_result = None;
+        while let Ok(msg) = self.bg_rx.try_recv() {
+            match msg {
+                BgMsg::Loaded(idx, data) => {
                     had_new = true;
-                    self.force_computing.remove(idx);
-                    self.diff_cache.insert(*idx, data);
-                    self.galley_cache.borrow_mut().invalidate_file(*idx);
+                    self.files_computed += 1;
+                    // Don't cache results for excluded files.
+                    if !self.is_file_excluded(idx) {
+                        // Never rendered before, so it has no galleys to invalidate.
+                        self.diff_cache.insert(idx, data);
+                    }
+                }
+                BgMsg::Forced(idx, data, stat) => {
+                    had_new = true;
+                    self.force_computing.remove(&idx);
+                    self.diff_cache.insert(idx, data);
+                    self.galley_cache.borrow_mut().invalidate_file(idx);
                     // Backfill the stat phase 1 skipped for over-limit files.
-                    if stat.is_some() && self.diff_stats.get(*idx).is_some_and(Option::is_none) {
-                        self.diff_stats[*idx] = stat;
+                    if stat.is_some() && self.diff_stats.get(idx).is_some_and(Option::is_none) {
+                        self.diff_stats[idx] = stat;
                         stats_backfilled = true;
                     }
-                    false // receiver consumed, remove
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => true, // still pending
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.force_computing.remove(idx); // clean up on sender panic
-                    false
-                }
+                BgMsg::Search(query, file_results) => search_result = Some((query, file_results)),
             }
-        });
+        }
         if stats_backfilled {
             self.refresh_review_counts();
         }
 
-        // Collect background search results. This runs before the dispatch check so
-        // that a landing result can hand straight off to a pending dispatch within
-        // the same frame — nothing else guarantees another repaint to come back for.
-        let bg_search = self
-            .bg_search_results
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some((query, file_results)) = bg_search {
+        // Applied before the dispatch check so that a landing result can hand straight
+        // off to a pending dispatch within the same frame — nothing else guarantees
+        // another repaint to come back for.
+        if let Some((query, file_results)) = search_result {
             #[cfg(feature = "dev-tools")]
             {
                 self.search_applies += 1;
@@ -400,7 +406,7 @@ impl AppState {
         if let Some(deadline) = self.search.pending_dispatch_at {
             let now = std::time::Instant::now();
             if now < deadline {
-                if let Some(ctx) = &self.ctx {
+                if let Some(ctx) = &self.bg_tx.ctx {
                     ctx.request_repaint_after(deadline - now);
                 }
             } else {
@@ -417,9 +423,9 @@ impl AppState {
 
     /// Dispatch a search to the background thread pool.
     ///
-    /// Only one search runs at a time: overlapping passes race on the single result
-    /// slot, so the loser's whole-corpus work is discarded unread, and whichever
-    /// finishes last wins even if it snapshotted fewer files. If a search is already
+    /// Only one search runs at a time: overlapping passes would each do whole-corpus
+    /// work only for all but the last to be discarded, and the last to finish could
+    /// have snapshotted fewer files. If a search is already
     /// in flight this arms the pending deadline instead, and the collect step in
     /// `poll_background` picks it up as soon as the in-flight one lands.
     pub fn dispatch_background_search(&mut self) {
@@ -446,22 +452,14 @@ impl AppState {
             .map(|(&idx, data)| (idx, SearchableFileData::from_diff_data(data)))
             .collect();
 
-        let bg_results = Arc::clone(&self.bg_search_results);
-        let ctx = self.ctx.clone();
+        let bg = self.bg_tx.clone();
 
         rayon::spawn(move || {
-            let results: HashMap<usize, Vec<crate::domain::search::SearchMatch>> = file_data
+            let results: HashMap<usize, Vec<SearchMatch>> = file_data
                 .par_iter()
                 .map(|(idx, data)| (*idx, compute_file_matches(*idx, data, &query)))
                 .collect();
-
-            *bg_results
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((query, results));
-
-            if let Some(c) = ctx {
-                c.request_repaint();
-            }
+            bg.send(BgMsg::Search(query, results));
         });
     }
 
@@ -481,6 +479,7 @@ impl AppState {
             diff_cache.insert(i, data);
         }
         let files_computed = file_pairs.len();
+        let (tx, bg_rx) = std::sync::mpsc::channel();
         let diff_view_ctx = crate::ui::diff_view::DiffViewCtx::from_settings(
             &defaults,
             FontVariants {
@@ -497,9 +496,8 @@ impl AppState {
             diff_view_ctx,
             diff_cache,
             diff_stats,
-            std::sync::mpsc::channel().1,
+            (BgSender { tx, ctx: None }, bg_rx),
             files_computed,
-            None,
         )
     }
 
@@ -1367,5 +1365,68 @@ mod tests {
         assert!(state.diff_cache[&binary].too_large_message.is_none());
         // Binary content isn't line-diffed, so it contributes no line counts.
         assert!(state.diff_stats[binary].is_none());
+    }
+
+    fn search_hit(file_index: usize) -> SearchMatch {
+        SearchMatch {
+            file_index,
+            data_row: 0,
+            side: crate::domain::search::MatchSide::Right,
+            byte_range: 0..1,
+        }
+    }
+
+    #[test]
+    fn poll_loaded_counts_progress_but_skips_excluded_files() {
+        let mut s = make_state(&["src/a.rs", "b.rs"]);
+        s.exclude_dir(Path::new("src"));
+        let computed = s.files_computed;
+        s.bg_tx.send(BgMsg::Loaded(0, make_diff_data(vec![])));
+        s.poll_background();
+        assert_eq!(s.files_computed, computed + 1);
+        assert!(!s.diff_cache.contains_key(&0));
+    }
+
+    #[test]
+    fn poll_forced_clears_in_flight_and_backfills_stat() {
+        let mut s = make_state(&["a.rs", "b.rs"]);
+        s.force_computing.insert(1);
+        s.diff_stats[1] = None;
+        let stat = DiffStat {
+            added: 3,
+            deleted: 2,
+        };
+        s.bg_tx
+            .send(BgMsg::Forced(1, make_diff_data(vec![]), Some(stat)));
+        s.poll_background();
+        assert!(s.force_computing.is_empty());
+        assert!(s.diff_cache.contains_key(&1));
+        assert_eq!(s.diff_stats[1].map(|st| st.added), Some(3));
+        assert_eq!(s.cached_total_added, 3);
+    }
+
+    #[test]
+    fn poll_search_applies_matching_query_and_drops_stale_one() {
+        let mut s = make_state(&["a.rs"]);
+        // The fake hit points at no real row, so keep the display cache from reading it.
+        s.diff_cache.clear();
+        s.search.query = "x".into();
+        s.search.searching = true;
+        s.bg_tx.send(BgMsg::Search(
+            "old".into(),
+            HashMap::from([(0, vec![search_hit(0)])]),
+        ));
+        s.poll_background();
+        assert!(!s.search.searching);
+        assert_eq!(s.search.total_matches(), 0);
+
+        s.search.searching = true;
+        s.bg_tx.send(BgMsg::Search(
+            "x".into(),
+            HashMap::from([(0, vec![search_hit(0)])]),
+        ));
+        s.poll_background();
+        assert!(!s.search.searching);
+        assert_eq!(s.search.total_matches(), 1);
     }
 }
