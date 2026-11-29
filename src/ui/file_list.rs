@@ -152,19 +152,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let mut toggle_dir_path: Option<Vec<usize>> = None;
     let mut exclude_dir_path: Option<std::path::PathBuf> = None;
 
-    // Read pointer state once; per-row hit tests below are plain rect checks
-    // instead of per-row input-lock round trips.
-    let (primary_clicked, secondary_clicked, any_click, interact_pos, hover_pos) = ui.input(|i| {
-        (
-            i.pointer.primary_clicked(),
-            i.pointer.secondary_clicked(),
-            i.pointer.any_click(),
-            i.pointer.interact_pos(),
-            i.pointer.hover_pos(),
-        )
-    });
-    let hit = |rect: egui::Rect, pos: Option<egui::Pos2>| pos.is_some_and(|p| rect.contains(p));
-
     egui::ScrollArea::vertical()
         .auto_shrink([false; 2])
         .show(ui, |ui| {
@@ -188,7 +175,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         }
                         let dir_name = name.clone();
                         let available_w = ui.available_width();
-                        let dir_row = ui.horizontal(|ui| {
+                        let dir_row = clickable_row(ui, ("dir", dir_path), |ui| {
                             ui.set_min_width(available_w);
                             ui.set_max_width(available_w);
                             ui.add_space(indent);
@@ -220,35 +207,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                             );
                         });
 
-                        // Click detection via passive pointer query (avoids stealing hover from label).
-                        let row_rect = dir_row.response.rect;
-                        if primary_clicked && hit(row_rect, interact_pos) {
+                        if dir_row.clicked() {
                             toggle_dir_path = Some(path.clone());
                         }
-
-                        // Right-click context menu. At most one popup can be
-                        // open, so only build it when opening or already open.
-                        let row_secondary = secondary_clicked && hit(row_rect, interact_pos);
-                        let popup_id = ui.scope_id().with(("dir_ctx", dir_path));
-                        if row_secondary || egui::Popup::is_id_open(ui.ctx(), popup_id) {
-                            let set_cmd = row_secondary.then_some(egui::SetOpenCommand::Bool(true));
-                            egui::Popup::new(popup_id, ui.ctx().clone(), row_rect, ui.layer_id())
-                                .open_memory(set_cmd)
-                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                                .layout(egui::Layout::top_down_justified(egui::Align::Min))
-                                .show(|ui| {
-                                    ui.set_min_width(140.0);
-                                    if ui.button(format!("Exclude {dir_name}/")).clicked() {
-                                        exclude_dir_path = Some(dir_path.clone());
-                                        ui.close();
-                                    }
-                                });
+                        // Skip the popup machinery for rows whose menu is closed.
+                        if dir_row.secondary_clicked() || dir_row.context_menu_opened() {
+                            dir_row.context_menu(|ui| {
+                                ui.set_min_width(140.0);
+                                if ui.button(format!("Exclude {dir_name}/")).clicked() {
+                                    exclude_dir_path = Some(dir_path.clone());
+                                }
+                            });
                         }
-
-                        // Hover highlight.
-                        if hit(row_rect, hover_pos) {
+                        if dir_row.container_hovered() {
                             ui.painter().rect_filled(
-                                row_rect,
+                                dir_row.rect,
                                 0.0,
                                 egui::Color32::from_white_alpha(5),
                             );
@@ -267,9 +240,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         let stat = state.diff_stats.get(file_idx).copied().flatten();
                         let is_selected = file_idx == selected;
 
-                        // Reserve row space first, so we know the rect for bg painting.
-                        let row_response = ui.horizontal(|ui| {
-                            render_file_row_inner(
+                        let mut cb_clicked = false;
+                        let row = clickable_row(ui, ("file", file_idx), |ui| {
+                            cb_clicked = render_file_row_inner(
                                 ui,
                                 state,
                                 file_idx,
@@ -281,35 +254,26 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 indent,
                                 file_row_height,
                                 sidebar_font_size,
-                            )
+                            );
                         });
-
-                        // Entire row is clickable (except checkbox area which is handled above).
-                        let row_rect = row_response.response.rect;
-                        let cb_clicked = row_response.inner;
 
                         if cb_clicked {
                             toggled_file = Some(file_idx);
                         }
-
-                        // Check if the pointer clicked anywhere in the row.
-                        if any_click && hit(row_rect, interact_pos) && !cb_clicked {
+                        // The checkbox sits above the row, so it takes its own clicks.
+                        if row.clicked() {
                             clicked_file = Some(file_idx);
                         }
 
-                        // Hover detection for highlight and tooltip.
-                        let pointer_in_row = hit(row_rect, hover_pos);
-
-                        // Highlight row on hover/selection.
                         if is_selected {
                             ui.painter().rect_filled(
-                                row_rect,
+                                row.rect,
                                 0.0,
                                 egui::Color32::from_white_alpha(10),
                             );
-                        } else if pointer_in_row {
+                        } else if row.container_hovered() {
                             ui.painter().rect_filled(
-                                row_rect,
+                                row.rect,
                                 0.0,
                                 egui::Color32::from_white_alpha(5),
                             );
@@ -317,9 +281,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
 
                         // Auto-scroll to keep selected file visible (only on file change).
                         if is_selected && state.sidebar_scroll_to_selected {
-                            row_response
-                                .response
-                                .scroll_to_me(Some(egui::Align::Center));
+                            row.scroll_to_me(Some(egui::Align::Center));
                         }
                     }
                 }
@@ -348,6 +310,23 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
 
     // Consume the scroll-to-selected flag after this frame.
     state.sidebar_scroll_to_selected = false;
+}
+
+/// Lay out a sidebar row as one click target. egui registers the container
+/// below its children, so the checkbox and label tooltips still win.
+/// An explicit id keeps a row's interaction state when rows above it change.
+fn clickable_row(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    let builder = egui::UiBuilder::new()
+        .scope_id(ui.scope_id().with(id_salt))
+        .sense(egui::Sense::CLICK);
+    ui.scope_builder(builder, |ui| {
+        ui.horizontal(add_contents);
+    })
+    .response
 }
 
 /// Render the inner contents of a file row in the sidebar.

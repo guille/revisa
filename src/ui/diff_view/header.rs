@@ -6,6 +6,7 @@ use crate::ui::common::{
     icon_search, icon_unified, kind_symbol_colored,
 };
 use eframe::egui;
+use std::sync::Arc;
 
 use super::{DiffViewCtx, ICON_SCALE};
 
@@ -53,16 +54,14 @@ pub(super) fn render_unified_header(
         .stroke(egui::Stroke::new(1.0, vctx.fg_gutter_separator))
         .inner_margin(egui::Margin::symmetric(PANEL_H_MARGIN_I8, 4))
         .show(ui, |ui| {
-            // Allocate the row space.
-            let (rect, response) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), header_height - 8.0),
-                egui::Sense::click(),
-            );
+            let rect = ui
+                .allocate_exact_size(
+                    egui::vec2(ui.available_width(), header_height - 8.0),
+                    egui::Sense::hover(),
+                )
+                .0;
             let painter = ui.painter();
             let center_y = rect.center().y;
-
-            let pointer_pos = ui.input(|i| i.pointer.interact_pos());
-            let was_clicked = ui.input(|i| i.pointer.any_click());
 
             let recently_copied =
                 copied_at.is_some_and(|t| t.elapsed().as_secs_f32() < super::COPY_FEEDBACK_SECS);
@@ -81,6 +80,13 @@ pub(super) fn render_unified_header(
             let text_font = egui::FontId::monospace(vctx.font_size);
             let icon_scale = if vctx.nf { ICON_SCALE } else { 1.0 };
             let icon_font = egui::FontId::monospace(vctx.font_size * icon_scale);
+            let icon = |text: &str| {
+                painter.layout_no_wrap(
+                    text.to_string(),
+                    icon_font.clone(),
+                    egui::Color32::PLACEHOLDER,
+                )
+            };
 
             // Measure widths.
             let badge_galley = painter.layout_no_wrap(symbol.to_string(), text_font.clone(), color);
@@ -89,104 +95,64 @@ pub(super) fn render_unified_header(
             let spacing = 6.0;
 
             // -- Left icons: search toggle + picker --
-            let search_text = icon_search(nf);
-            let search_galley_measure =
-                painter.layout_no_wrap(search_text.to_string(), icon_font.clone(), muted_icon);
-            let search_icon_w = search_galley_measure.size().x;
+            let search_galley = icon(icon_search(nf));
+            let search_icon_w = search_galley.size().x;
             let left_pad = 6.0;
             let left_gap = 8.0;
-
-            // Search toggle icon (with active indicator).
-            let search_x = rect.left();
-            let search_rect = egui::Rect::from_min_size(
-                egui::pos2(search_x - 2.0, rect.top()),
-                egui::vec2(search_icon_w + left_pad, rect.height()),
-            );
-            let search_hovered = pointer_pos.is_some_and(|p| search_rect.contains(p));
-            let search_active_color = egui::Color32::from_rgb(0xFF, 0xD7, 0x00);
-            let search_color = if search_open {
-                search_active_color
-            } else if search_hovered {
-                hover_icon
-            } else {
-                muted_icon
+            let active_color = egui::Color32::from_rgb(0xFF, 0xD7, 0x00);
+            let toggle_color = |open: bool, hovered: bool| {
+                if open {
+                    active_color
+                } else if hovered {
+                    hover_icon
+                } else {
+                    muted_icon
+                }
             };
-            let search_galley =
-                painter.layout_no_wrap(search_text.to_string(), icon_font.clone(), search_color);
-            painter.galley(
-                egui::pos2(search_x, center_y - search_galley.size().y / 2.0),
-                search_galley,
-                egui::Color32::TRANSPARENT,
-            );
-            if was_clicked && pointer_pos.is_some_and(|p| search_rect.contains(p)) {
-                actions.search_clicked = true;
-            }
-            if search_hovered {
+
+            let search_x = rect.left();
+            let search = icon_button(ui, "search", search_x, rect, search_galley, true, |h| {
+                toggle_color(search_open, h)
+            });
+            actions.search_clicked = search.clicked();
+            if search.hovered() {
                 let kb_str = keybinds.find.display_string(nf);
                 let tip = if search_open {
                     format!("Close search ({kb_str})")
                 } else {
                     format!("Find in files ({kb_str})")
                 };
-                response.clone().on_hover_text_at_pointer(tip);
+                search.on_hover_text_at_pointer(tip);
             }
 
-            // Picker icon.
-            let picker_text = icon_picker(nf);
-            let picker_galley_measure =
-                painter.layout_no_wrap(picker_text.to_string(), icon_font.clone(), muted_icon);
-            let picker_w = picker_galley_measure.size().x;
+            let picker_galley = icon(icon_picker(nf));
+            let picker_w = picker_galley.size().x;
             let picker_x = search_x + search_icon_w + left_gap;
-            let picker_rect = egui::Rect::from_min_size(
-                egui::pos2(picker_x - 2.0, rect.top()),
-                egui::vec2(picker_w + left_pad, rect.height()),
-            );
-            let picker_hovered = pointer_pos.is_some_and(|p| picker_rect.contains(p));
-            let picker_color = if picker_open {
-                search_active_color
-            } else if picker_hovered {
-                hover_icon
-            } else {
-                muted_icon
-            };
-            let picker_galley =
-                painter.layout_no_wrap(picker_text.to_string(), icon_font.clone(), picker_color);
-            painter.galley(
-                egui::pos2(picker_x, center_y - picker_galley.size().y / 2.0),
-                picker_galley,
-                egui::Color32::TRANSPARENT,
-            );
-            if was_clicked && pointer_pos.is_some_and(|p| picker_rect.contains(p)) {
-                actions.picker_clicked = true;
-            }
-            if picker_hovered {
-                response.clone().on_hover_text_at_pointer(format!(
+            let picker = icon_button(ui, "picker", picker_x, rect, picker_galley, true, |h| {
+                toggle_color(picker_open, h)
+            });
+            actions.picker_clicked = picker.clicked();
+            if picker.hovered() {
+                picker.on_hover_text_at_pointer(format!(
                     "Quick file picker ({})",
                     keybinds.quick_picker.display_string(nf)
                 ));
             }
 
             // -- Right icons: mode toggle, editor, copy --
-            let copy_galley =
-                painter.layout_no_wrap(copy_icon.to_string(), icon_font.clone(), copy_icon_color);
+            let copy_galley = icon(copy_icon);
             let copy_w = copy_galley.size().x;
             let right_pad = 6.0;
             let icon_gap = 8.0;
 
-            // Mode toggle icon
-            let mode_text = match diff_mode {
+            let mode_galley = icon(match diff_mode {
                 DiffMode::SideBySide => icon_columns(nf),
                 DiffMode::Unified => icon_unified(nf),
-            };
-            let mode_galley_muted =
-                painter.layout_no_wrap(mode_text.to_string(), icon_font.clone(), muted_icon);
-            let mode_w = mode_galley_muted.size().x;
+            });
+            let mode_w = mode_galley.size().x;
 
-            // Editor icon
-            let editor_text = icon_external(nf);
-            let editor_galley_muted =
-                painter.layout_no_wrap(editor_text.to_string(), icon_font.clone(), muted_icon);
-            let editor_w = editor_galley_muted.size().x;
+            let editor_galley = icon(icon_external(nf));
+            let editor_w = editor_galley.size().x;
 
             // Right side total width: mode + gap + editor + gap + copy + right_pad
             let right_icons_w = mode_w + icon_gap + editor_w + icon_gap + copy_w + right_pad;
@@ -315,89 +281,61 @@ pub(super) fn render_unified_header(
                 if let Some(tip) = mode_tooltip {
                     let mode_rect =
                         egui::Rect::from_min_size(mode_pos, egui::vec2(mode_annotation_w, ref_h));
-                    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| mode_rect.contains(p))) {
-                        response.clone().on_hover_text_at_pointer(tip);
-                    }
+                    ui.interact(
+                        mode_rect,
+                        ui.scope_id().with("mode_change"),
+                        egui::Sense::hover(),
+                    )
+                    .on_hover_text_at_pointer(tip);
                 }
             }
 
-            // -- Draw right-side icons (right to left) --
-
-            // Copy icon (rightmost).
+            // -- Right-side icons (right to left) --
             let copy_x = rect.right() - copy_w - right_pad;
-            let copy_rect = egui::Rect::from_min_size(
-                egui::pos2(copy_x - 2.0, rect.top()),
-                egui::vec2(copy_w + 6.0, rect.height()),
-            );
-            painter.galley(
-                egui::pos2(copy_x, center_y - copy_galley.size().y / 2.0),
-                copy_galley,
-                egui::Color32::TRANSPARENT,
-            );
-            if was_clicked && pointer_pos.is_some_and(|p| copy_rect.contains(p)) {
-                actions.copy_clicked = true;
-            }
-            if !recently_copied && pointer_pos.is_some_and(|p| copy_rect.contains(p)) {
-                response.clone().on_hover_text_at_pointer(format!(
+            let copy = icon_button(ui, "copy", copy_x, rect, copy_galley, true, |_| {
+                copy_icon_color
+            });
+            actions.copy_clicked = copy.clicked();
+            if !recently_copied && copy.hovered() {
+                copy.on_hover_text_at_pointer(format!(
                     "Copy path to clipboard ({})",
                     keybinds.copy_path.display_string(nf)
                 ));
             }
 
-            // Editor icon (left of copy).
             let editor_x = copy_x - icon_gap - editor_w;
-            let editor_rect = egui::Rect::from_min_size(
-                egui::pos2(editor_x - 2.0, rect.top()),
-                egui::vec2(editor_w + 6.0, rect.height()),
-            );
-            let editor_hovered = pointer_pos.is_some_and(|p| editor_rect.contains(p));
-            let editor_color = if !editor_configured {
-                egui::Color32::from_gray(0x44)
-            } else if editor_hovered {
-                hover_icon
-            } else {
-                muted_icon
-            };
-            let editor_galley =
-                painter.layout_no_wrap(editor_text.to_string(), icon_font.clone(), editor_color);
-            painter.galley(
-                egui::pos2(editor_x, center_y - editor_galley.size().y / 2.0),
+            let editor = icon_button(
+                ui,
+                "editor",
+                editor_x,
+                rect,
                 editor_galley,
-                egui::Color32::TRANSPARENT,
+                editor_configured,
+                |h| {
+                    if !editor_configured {
+                        egui::Color32::from_gray(0x44)
+                    } else if h {
+                        hover_icon
+                    } else {
+                        muted_icon
+                    }
+                },
             );
-            if editor_configured
-                && was_clicked
-                && pointer_pos.is_some_and(|p| editor_rect.contains(p))
-            {
-                actions.open_editor_clicked = true;
-            }
-            if editor_hovered {
-                response.clone().on_hover_text_at_pointer(format!(
+            actions.open_editor_clicked = editor.clicked();
+            if editor.hovered() {
+                editor.on_hover_text_at_pointer(format!(
                     "Open in editor ({})",
                     keybinds.open_in_editor.display_string(nf)
                 ));
             }
 
-            // Mode toggle icon (left of editor).
             let mode_x = editor_x - icon_gap - mode_w;
-            let mode_rect = egui::Rect::from_min_size(
-                egui::pos2(mode_x - 2.0, rect.top()),
-                egui::vec2(mode_w + 6.0, rect.height()),
-            );
-            let mode_hovered = pointer_pos.is_some_and(|p| mode_rect.contains(p));
-            let mode_color = if mode_hovered { hover_icon } else { muted_icon };
-            let mode_galley =
-                painter.layout_no_wrap(mode_text.to_string(), icon_font.clone(), mode_color);
-            painter.galley(
-                egui::pos2(mode_x, center_y - mode_galley.size().y / 2.0),
-                mode_galley,
-                egui::Color32::TRANSPARENT,
-            );
-            if was_clicked && pointer_pos.is_some_and(|p| mode_rect.contains(p)) {
-                actions.toggle_mode_clicked = true;
-            }
-            if mode_hovered {
-                response.on_hover_text_at_pointer(format!(
+            let mode = icon_button(ui, "mode", mode_x, rect, mode_galley, true, |h| {
+                if h { hover_icon } else { muted_icon }
+            });
+            actions.toggle_mode_clicked = mode.clicked();
+            if mode.hovered() {
+                mode.on_hover_text_at_pointer(format!(
                     "Toggle unified/side-by-side ({})",
                     keybinds.toggle_diff_mode.display_string(nf)
                 ));
@@ -405,4 +343,31 @@ pub(super) fn render_unified_header(
         });
 
     actions
+}
+
+/// Paint a header icon as its own widget, so egui's hit-testing decides hover
+/// and clicks (overlays above the header block them). Non-clickable icons
+/// still sense hover for their tooltip.
+fn icon_button(
+    ui: &egui::Ui,
+    id_salt: &str,
+    x: f32,
+    row: egui::Rect,
+    galley: Arc<egui::Galley>,
+    clickable: bool,
+    color: impl FnOnce(bool) -> egui::Color32,
+) -> egui::Response {
+    let hit_rect = egui::Rect::from_min_size(
+        egui::pos2(x - 2.0, row.top()),
+        egui::vec2(galley.size().x + 6.0, row.height()),
+    );
+    let sense = if clickable {
+        egui::Sense::CLICK
+    } else {
+        egui::Sense::hover()
+    };
+    let response = ui.interact(hit_rect, ui.scope_id().with(id_salt), sense);
+    let pos = egui::pos2(x, row.center().y - galley.size().y / 2.0);
+    ui.painter().galley(pos, galley, color(response.hovered()));
+    response
 }
