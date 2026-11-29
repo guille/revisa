@@ -262,6 +262,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
     let scrim_clicked = egui::Area::new(egui::Id::unique("picker_scrim"))
         .anchor(egui::Align2::LEFT_TOP, [0.0, 0.0])
         .order(egui::Order::Middle)
+        .fade_in(false)
         .show(ctx, |ui| {
             ui.painter().rect_filled(screen_rect, 0.0, SCRIM_COLOR);
             ui.allocate_rect(screen_rect, egui::Sense::CLICK).clicked()
@@ -283,6 +284,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
     egui::Area::new(egui::Id::unique("quick_picker"))
         .anchor(egui::Align2::CENTER_TOP, [0.0, 80.0])
         .order(egui::Order::Foreground)
+        .fade_in(false)
         .sizing_pass(sizing_pass)
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style())
