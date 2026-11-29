@@ -699,7 +699,7 @@ impl AppState {
                 self.search_applies += 1;
             }
             self.search
-                .apply_background_results(query, file_results, self.selected_file);
+                .apply_background_results(&query, file_results, self.selected_file);
             self.search
                 .rebuild_display_cache(&self.diff_cache, &self.file_pairs);
         }
@@ -1720,7 +1720,7 @@ mod tests {
         };
         s.search.query = "x".into();
         s.search.apply_background_results(
-            "x".into(),
+            "x",
             [(0, vec![at(0, 7)]), (1, vec![at(1, 3)])].into(),
             0,
         );

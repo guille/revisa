@@ -58,8 +58,6 @@ pub struct SearchState {
     /// Keyed by `data_row`, derived from `file_results[selected_file]`.
     /// Rebuilt when selected_file changes or file_results changes.
     render_map: HashMap<usize, Vec<SearchMatch>>,
-    /// The query that produced current results.
-    pub cached_query: String,
     /// Deadline at which a background search should be dispatched. Armed by query
     /// edits (debounce) and by newly loaded files (throttle), drained by
     /// `AppState::poll_background`.
@@ -68,9 +66,6 @@ pub struct SearchState {
     pub searching: bool,
     /// Set of file indices whose search result groups are collapsed in the sidebar.
     pub collapsed_groups: HashSet<usize>,
-    /// Cached match index reverse lookup: (file_index, data_row, side, byte_start, byte_end) → index in all_matches.
-    /// Rebuilt alongside `all_matches`.
-    match_index_map: HashMap<(usize, usize, MatchSide, usize, usize), usize>,
     /// Cached display model for the search sidebar.
     /// Rebuilt when search results or selected file changes.
     cached_groups: Vec<SearchFileGroup>,
@@ -123,8 +118,6 @@ impl SearchState {
         self.all_matches.clear();
         self.current_match = 0;
         self.render_map.clear();
-        self.cached_query.clear();
-        self.match_index_map.clear();
         self.cached_files_with_matches.clear();
         self.cached_groups.clear();
         self.scroll_to_current = false;
@@ -134,7 +127,7 @@ impl SearchState {
     /// Ignores results if the query has changed since dispatch.
     pub fn apply_background_results(
         &mut self,
-        query: String,
+        query: &str,
         results: HashMap<usize, Vec<SearchMatch>>,
         selected_file: usize,
     ) {
@@ -143,7 +136,6 @@ impl SearchState {
             return; // stale results, query changed since dispatch
         }
         self.file_results = results;
-        self.cached_query = query;
         self.rebuild_derived(selected_file);
     }
 
@@ -249,21 +241,6 @@ impl SearchState {
             self.current_match = 0;
         }
 
-        // Rebuild match_index_map.
-        self.match_index_map.clear();
-        for (i, m) in self.all_matches.iter().enumerate() {
-            self.match_index_map.insert(
-                (
-                    m.file_index,
-                    m.data_row,
-                    m.side,
-                    m.byte_range.start,
-                    m.byte_range.end,
-                ),
-                i,
-            );
-        }
-
         // Rebuild cached_files_with_matches.
         self.cached_files_with_matches = file_indices
             .iter()
@@ -289,18 +266,22 @@ impl SearchState {
         file_pairs: &[crate::domain::file_pair::FilePair],
     ) {
         self.cached_groups.clear();
+        // Groups follow `all_matches` order, so a file's matches start where the
+        // previous file's ended.
+        let mut next_match_idx = 0;
         for &(file_idx, match_count) in &self.cached_files_with_matches {
+            let base_match_idx = next_match_idx;
+            next_match_idx += match_count;
             let rel_path = file_pairs.get(file_idx).map_or_else(String::new, |fp| {
                 fp.relative_path.to_string_lossy().to_string()
             });
 
             let mut rows = Vec::new();
-            let mut first_match_idx = None;
 
             if let Some(matches) = self.file_results.get(&file_idx)
                 && let Some(diff_data) = diff_cache.get(&file_idx)
             {
-                for m in matches {
+                for (i, m) in matches.iter().enumerate() {
                     let (line_num, line_text) = match &diff_data.aligned_rows[m.data_row] {
                         AlignedRow::Both {
                             left_line,
@@ -326,21 +307,8 @@ impl SearchState {
                         ),
                     };
 
-                    let match_key = (
-                        m.file_index,
-                        m.data_row,
-                        m.side,
-                        m.byte_range.start,
-                        m.byte_range.end,
-                    );
-                    let match_idx = self.match_index_map.get(&match_key).copied().unwrap_or(0);
-
-                    if first_match_idx.is_none() {
-                        first_match_idx = Some(match_idx);
-                    }
-
                     rows.push(SearchResultRow {
-                        match_idx,
+                        match_idx: base_match_idx + i,
                         line_num,
                         line_text,
                         byte_range: m.byte_range.clone(),
@@ -352,7 +320,7 @@ impl SearchState {
                 file_idx,
                 rel_path,
                 match_count,
-                first_match_idx,
+                first_match_idx: (!rows.is_empty()).then_some(base_match_idx),
                 rows,
             });
         }
@@ -594,7 +562,46 @@ mod tests {
                 (idx, compute_file_matches(idx, &data, &query))
             })
             .collect();
-        state.apply_background_results(query, results, selected_file);
+        state.apply_background_results(&query, results, selected_file);
+    }
+
+    #[test]
+    fn test_display_rows_index_into_all_matches() {
+        let both = |line| AlignedRow::Both {
+            left_line: line,
+            right_line: line,
+            modified: false,
+        };
+        let two_matches = make_diff_data(vec!["x"], vec!["x"], vec![both(0)]);
+        let one_match = make_diff_data(
+            vec!["a", "x"],
+            vec!["a"],
+            vec![both(0), AlignedRow::LeftOnly { left_line: 1 }],
+        );
+        let mut cache: HashMap<usize, FileDiffData> = [(0, two_matches), (1, one_match)].into();
+        let mut state = SearchState {
+            query: "x".into(),
+            ..SearchState::default()
+        };
+        search_corpus(&mut state, &cache, 0);
+
+        let indices = |state: &SearchState| -> Vec<Vec<usize>> {
+            state
+                .cached_groups()
+                .iter()
+                .map(|g| g.rows.iter().map(|r| r.match_idx).collect())
+                .collect()
+        };
+        state.rebuild_display_cache(&cache, &[]);
+        assert_eq!(indices(&state), [vec![0, 1], vec![2]]);
+        let file1 = &state.cached_groups()[1];
+        assert_eq!(file1.first_match_idx, Some(2));
+        assert_eq!(state.all_matches[2].file_index, 1);
+
+        // A file whose diff isn't loaded shows no rows but still counts.
+        cache.remove(&0);
+        state.rebuild_display_cache(&cache, &[]);
+        assert_eq!(indices(&state), [vec![], vec![2]]);
     }
 
     #[test]
