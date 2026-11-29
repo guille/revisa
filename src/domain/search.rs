@@ -340,7 +340,7 @@ impl SearchableFileData {
             aligned_rows: std::sync::Arc::clone(&data.aligned_rows),
             old_lines: std::sync::Arc::clone(&data.old_lines),
             new_lines: std::sync::Arc::clone(&data.new_lines),
-            skip: data.too_large_message.is_some() || data.binary,
+            skip: data.too_large_message.is_some() || data.binary || data.failed,
         }
     }
 }

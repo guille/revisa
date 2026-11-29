@@ -1,5 +1,7 @@
 use crate::domain::diff::DiffStat;
-use crate::domain::file_diff::{FileDiffData, PairDiff, file_diff_data, read_and_diff};
+use crate::domain::file_diff::{
+    FileDiffData, PairDiff, failed_diff_data, file_diff_data, read_and_diff,
+};
 use crate::domain::file_pair::FilePair;
 use crate::domain::file_tree::{FlatEntry, TreeNode, build_tree, flatten_tree};
 use crate::domain::fold::DiffMode;
@@ -70,20 +72,13 @@ enum BgMsg {
     Forced(usize, FileDiffData, Option<DiffStat>),
     /// Whole-corpus search results for the query they were computed for.
     Search(String, HashMap<usize, Vec<SearchMatch>>),
-    /// The in-flight search panicked.
-    SearchFailed,
 }
 
-/// Runs a background job, turning a panic into `None` so one bad file can't stall
-/// the load or take down the app. The default hook has already reported the panic.
+/// Runs one file's background work, turning a panic into `None` so one bad file
+/// can't stall the rest or take down the app. Needs unwinding (no `panic = "abort"`).
 fn recover<T>(job: impl FnOnce() -> T) -> Option<T> {
     // Jobs share only immutable state, so nothing is left half-updated.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).ok()
-}
-
-fn failed_diff_data(settings: &crate::domain::settings::Settings) -> FileDiffData {
-    let b = &settings.behavior;
-    FileDiffData::failed_placeholder(b.fold_context, b.fold_expand_step, b.fold_row_height)
 }
 
 /// Sending half of the background channel; every send also wakes the UI.
@@ -99,7 +94,7 @@ impl BgSender {
         // driving the frame loop at full rate just for the progress text.
         let delay = match msg {
             BgMsg::Loaded(..) => Duration::from_millis(100),
-            BgMsg::Forced(..) | BgMsg::Search(..) | BgMsg::SearchFailed => Duration::ZERO,
+            BgMsg::Forced(..) | BgMsg::Search(..) => Duration::ZERO,
         };
         if self.tx.send(msg).is_ok()
             && let Some(ctx) = &self.ctx
@@ -396,8 +391,6 @@ impl AppState {
                     }
                 }
                 BgMsg::Search(query, file_results) => search_result = Some((query, file_results)),
-                // Frees the single-flight slot; a pending dispatch then runs below.
-                BgMsg::SearchFailed => self.search.searching = false,
             }
         }
         if stats_backfilled {
@@ -475,16 +468,14 @@ impl AppState {
         let bg = self.bg_tx.clone();
 
         rayon::spawn(move || {
-            let results: Option<HashMap<usize, Vec<SearchMatch>>> = recover(|| {
-                file_data
-                    .par_iter()
-                    .map(|(idx, data)| (*idx, compute_file_matches(*idx, data, &query)))
-                    .collect()
-            });
-            bg.send(match results {
-                Some(results) => BgMsg::Search(query, results),
-                None => BgMsg::SearchFailed,
-            });
+            let results: HashMap<usize, Vec<SearchMatch>> = file_data
+                .par_iter()
+                .map(|(idx, data)| {
+                    let matches = recover(|| compute_file_matches(*idx, data, &query));
+                    (*idx, matches.unwrap_or_default())
+                })
+                .collect();
+            bg.send(BgMsg::Search(query, results));
         });
     }
 
@@ -1463,15 +1454,19 @@ mod tests {
     }
 
     #[test]
-    fn poll_search_failed_frees_the_slot_for_a_pending_dispatch() {
-        let mut s = make_state(&["a.rs"]);
-        s.search.query = "x".into();
-        s.search.searching = true;
-        s.search.pending_dispatch_at = Some(std::time::Instant::now());
-        s.bg_tx.send(BgMsg::SearchFailed);
+    fn poll_failed_diffs_settle_like_successful_ones() {
+        let mut s = make_state(&["a.rs", "b.rs"]);
+        let settings = s.settings.clone();
+        s.force_computing.insert(1);
+        s.diff_stats[1] = None;
+        let computed = s.files_computed;
+        s.bg_tx.send(BgMsg::Loaded(0, failed_diff_data(&settings)));
+        s.bg_tx
+            .send(BgMsg::Forced(1, failed_diff_data(&settings), None));
         s.poll_background();
-        // Dispatched rather than re-armed behind a search that will never land.
-        assert!(s.search.pending_dispatch_at.is_none());
-        assert!(s.search.searching);
+        assert_eq!(s.files_computed, computed + 1);
+        assert!(s.force_computing.is_empty());
+        assert!(s.diff_stats[1].is_none());
+        assert!(s.diff_cache[&0].failed && s.diff_cache[&1].failed);
     }
 }

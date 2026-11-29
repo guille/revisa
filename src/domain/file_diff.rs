@@ -308,6 +308,12 @@ impl PairDiff {
     }
 }
 
+/// What the diff view shows for a pair whose diff computation panicked.
+pub fn failed_diff_data(settings: &crate::domain::settings::Settings) -> FileDiffData {
+    let b = &settings.behavior;
+    FileDiffData::failed_placeholder(b.fold_context, b.fold_expand_step, b.fold_row_height)
+}
+
 /// What the diff view shows for a read pair: a binary or too-large
 /// placeholder, or the full diff.
 pub fn file_diff_data(
