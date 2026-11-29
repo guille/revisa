@@ -245,12 +245,17 @@ pub struct ScrollState {
     pub h_scrollbar_drag: bool,
     /// Accumulated mouse wheel delta waiting to be drained (for smooth scrolling).
     pub pending_wheel_y: f32,
-    /// If set, navigate to this 1-based source line once the diff data becomes available.
-    /// Used when goto-line is requested before the background diff has finished.
-    pub pending_goto_line: Option<usize>,
-    /// Deferred search navigation (file, data_row), set when the target
-    /// file's diff is still being computed; applied when it lands.
-    pub pending_search_nav: Option<(usize, usize)>,
+    /// A row to unfold and center once its file's diff is available.
+    pending_reveal: Option<(usize, RevealTarget)>,
+}
+
+/// A row to bring into view with [`AppState::reveal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevealTarget {
+    /// A 1-based new-side line number, clamped to the last row.
+    Line(usize),
+    /// An index into the file's aligned rows.
+    DataRow(usize),
 }
 
 /// State for the "review complete" popup notification.
@@ -876,6 +881,45 @@ impl AppState {
             self.scroll.vy = 0.0;
             self.scroll.x = scroll_x;
             self.search.rebuild_render_map(idx);
+        }
+    }
+
+    /// Unfold and center `target` in `file` (the selected file), now if its
+    /// diff is available or else once it lands.
+    pub fn reveal(&mut self, file: usize, target: RevealTarget) {
+        self.scroll.pending_reveal = Some((file, target));
+        self.apply_pending_reveal();
+    }
+
+    /// Finish a pending [`Self::reveal`] once its diff is available. Dropped if
+    /// the user moved to another file meanwhile. Cheap no-op when nothing is pending.
+    pub fn apply_pending_reveal(&mut self) {
+        let Some((file, target)) = self.scroll.pending_reveal else {
+            return;
+        };
+        if file != self.selected_file {
+            self.scroll.pending_reveal = None;
+            return;
+        }
+        let Some(diff_data) = self.diff_cache.get_mut(&file) else {
+            return;
+        };
+        self.scroll.pending_reveal = None;
+        let data_row = match target {
+            RevealTarget::Line(line) => diff_data
+                .line_to_data_row(line)
+                .or_else(|| diff_data.aligned_rows.len().checked_sub(1)),
+            RevealTarget::DataRow(row) => Some(row),
+        };
+        let Some(data_row) = data_row else {
+            return;
+        };
+        diff_data.fold_state.expose_data_row(data_row);
+        if let Some(view_row) = diff_data
+            .fold_state
+            .data_to_view_row(data_row, self.diff_mode)
+        {
+            self.scroll.pending_center_row = Some(view_row);
         }
     }
 
@@ -1659,6 +1703,42 @@ mod tests {
         s.open_search();
         s.close_search();
         assert!(s.sidebar_visible);
+    }
+
+    fn context_rows(n: usize) -> Vec<AlignedRow> {
+        (0..n)
+            .map(|i| AlignedRow::Both {
+                left_line: i,
+                right_line: i,
+                modified: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn reveal_centers_a_loaded_row() {
+        let mut s = make_state(&["a.rs"]);
+        s.diff_cache.insert(0, make_diff_data(context_rows(5)));
+        s.reveal(0, RevealTarget::DataRow(3));
+        assert_eq!(s.scroll.pending_center_row, Some(3));
+        assert_eq!(s.scroll.pending_reveal, None);
+    }
+
+    #[test]
+    fn pending_reveal_is_dropped_when_the_file_changes() {
+        let mut s = make_state(&["a.rs", "b.rs"]);
+        s.diff_cache.remove(&0);
+        s.reveal(0, RevealTarget::Line(3));
+        assert!(s.scroll.pending_reveal.is_some());
+
+        // Moving to another file before the diff lands drops the reveal, so it
+        // can't apply to whichever file loads next.
+        s.select_file(1);
+        s.apply_pending_reveal();
+        s.diff_cache.insert(0, make_diff_data(context_rows(5)));
+        s.select_file(0);
+        s.apply_pending_reveal();
+        assert_eq!(s.scroll.pending_center_row, None);
     }
 
     #[test]

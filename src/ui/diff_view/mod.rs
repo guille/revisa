@@ -184,9 +184,8 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
         return;
     }
 
-    // Apply deferred goto-line / search navigation if the diff just became available.
-    apply_pending_goto_line(state);
-    crate::ui::search_panel::apply_pending_search_nav(state);
+    // Finish a goto-line / search navigation that was waiting for this diff.
+    state.apply_pending_reveal();
 
     let diff_mode = state.diff_mode;
     let total_rows = state.diff_cache[&state.selected_file()]
@@ -398,25 +397,6 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
         && let Some(diff_rect) = state.diff_rect
     {
         render_h_scrollbar(ui, state, diff_rect, diff_mode);
-    }
-}
-
-/// Apply a deferred goto-line request if the diff data just became available.
-fn apply_pending_goto_line(state: &mut AppState) {
-    if let Some(line) = state.scroll.pending_goto_line.take() {
-        let selected = state.selected_file();
-        if let Some(diff_data) = state.diff_cache.get_mut(&selected) {
-            let data_idx = diff_data
-                .line_to_data_row(line)
-                .unwrap_or_else(|| diff_data.aligned_rows.len().saturating_sub(1));
-            diff_data.fold_state.expose_data_row(data_idx);
-            if let Some(view_row) = diff_data
-                .fold_state
-                .data_to_view_row(data_idx, state.diff_mode)
-            {
-                state.scroll.pending_center_row = Some(view_row);
-            }
-        }
     }
 }
 

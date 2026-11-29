@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::app::{AppState, RevealTarget};
 use crate::domain::file_pair::FileChangeKind;
 use eframe::egui;
 
@@ -240,7 +240,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
         }
         // Goto line: navigate to the target line number.
         if let Some(line) = chosen_line {
-            goto_line_in_current_file(state, line);
+            state.reveal(state.selected_file(), RevealTarget::Line(line));
         }
         picker.close();
         return true;
@@ -693,38 +693,6 @@ fn parse_goto_line(query: &str) -> (&str, Option<usize>) {
         // After ':' is not a valid line number — treat whole query as fuzzy.
     }
     (query, None)
-}
-
-/// Navigate to a specific 1-based line number in the current file.
-/// Expands folds if needed and scrolls to the target line.
-fn goto_line_in_current_file(state: &mut AppState, line: usize) {
-    let selected = state.selected_file();
-    let Some(diff_data) = state.diff_cache.get_mut(&selected) else {
-        // Diff not ready yet — defer the goto until the background thread delivers it.
-        state.scroll.pending_goto_line = Some(line);
-        return;
-    };
-
-    let data_idx = if let Some(idx) = diff_data.line_to_data_row(line) {
-        idx
-    } else {
-        // Line out of range — clamp to last data row.
-        if diff_data.aligned_rows.is_empty() {
-            return;
-        }
-        diff_data.aligned_rows.len() - 1
-    };
-
-    // Expose the row if it's inside a fold.
-    diff_data.fold_state.expose_data_row(data_idx);
-
-    // Map to view row and scroll (centered).
-    if let Some(view_row) = diff_data
-        .fold_state
-        .data_to_view_row(data_idx, state.diff_mode)
-    {
-        state.scroll.pending_center_row = Some(view_row);
-    }
 }
 
 #[cfg(test)]

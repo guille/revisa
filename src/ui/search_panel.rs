@@ -1,4 +1,4 @@
-use crate::app::AppState;
+use crate::app::{AppState, RevealTarget};
 use eframe::egui;
 
 use super::common::{UI_FONT_RATIO, icon_chevron_down, icon_chevron_right, ns_label};
@@ -375,46 +375,12 @@ pub fn navigate_to_match(state: &mut AppState, m: &crate::domain::search::Search
     }
 
     let idx = state.selected_file();
-    if state.diff_cache.contains_key(&idx) {
-        expose_and_center(state, idx, m.data_row);
-    } else {
-        // Diff not computed yet — compute on a background thread and finish
-        // the navigation when it lands, instead of freezing the UI thread.
+    if !state.diff_cache.contains_key(&idx) {
+        // Compute on a background thread rather than freezing the UI thread;
+        // the reveal finishes when it lands.
         state.dispatch_force_compute(idx);
-        state.scroll.pending_search_nav = Some((idx, m.data_row));
     }
-}
-
-/// Finish a deferred search navigation once the target diff is available.
-/// Called every frame from the diff view; cheap no-op when nothing is pending.
-pub fn apply_pending_search_nav(state: &mut AppState) {
-    let Some((idx, data_row)) = state.scroll.pending_search_nav else {
-        return;
-    };
-    if idx != state.selected_file() {
-        // User navigated elsewhere while the diff was computing.
-        state.scroll.pending_search_nav = None;
-        return;
-    }
-    if state.diff_cache.contains_key(&idx) {
-        state.scroll.pending_search_nav = None;
-        expose_and_center(state, idx, data_row);
-    }
-}
-
-/// Auto-unfold the match's region and center the view on it.
-fn expose_and_center(state: &mut AppState, idx: usize, data_row: usize) {
-    if let Some(diff_data) = state.diff_cache.get_mut(&idx) {
-        diff_data.fold_state.expose_data_row(data_row);
-
-        // Convert data_row to view_row and set pending_center_row.
-        if let Some(view_row) = diff_data
-            .fold_state
-            .data_to_view_row(data_row, state.diff_mode)
-        {
-            state.scroll.pending_center_row = Some(view_row);
-        }
-    }
+    state.reveal(idx, RevealTarget::DataRow(m.data_row));
 }
 
 /// Get the byte offset of the nth char in a string.
