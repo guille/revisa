@@ -5,14 +5,13 @@ const KBD_BG: egui::Color32 = egui::Color32::from_rgb(0x4A, 0x4A, 0x55);
 const KBD_FG: egui::Color32 = egui::Color32::from_rgb(0xE0, 0xE0, 0xE6);
 const SCRIM_ALPHA: u8 = 160;
 
-/// Show the help overlay if `open` is true.
-/// Returns true if it should remain open (false if user dismissed it).
-pub fn show(ctx: &egui::Context, open: &mut bool, keybinds: &KeybindSettings, nf: bool) -> bool {
+/// Show the help overlay if `open` is true; any key press or click closes it.
+pub fn show(ctx: &egui::Context, open: &mut bool, keybinds: &KeybindSettings, nf: bool) {
     if !*open {
-        return false;
+        return;
     }
 
-    // Any key press or click closes the overlay (beyond Modal's built-in Escape/backdrop).
+    // This also covers Escape and backdrop clicks, before Modal would see them.
     let mut should_close = false;
     ctx.input(|input| {
         for event in &input.events {
@@ -28,7 +27,7 @@ pub fn show(ctx: &egui::Context, open: &mut bool, keybinds: &KeybindSettings, nf
 
     if should_close {
         *open = false;
-        return false;
+        return;
     }
 
     let entries = keybinds.help_entries(nf);
@@ -39,7 +38,7 @@ pub fn show(ctx: &egui::Context, open: &mut bool, keybinds: &KeybindSettings, nf
             egui::Frame::popup(&ctx.global_style()).fill(egui::Color32::from_rgb(0x25, 0x25, 0x26)),
         );
 
-    let resp = modal.show(ctx, |ui| {
+    modal.show(ctx, |ui| {
         ui.set_min_width(420.0);
         ui.label(
             egui::RichText::new("Keyboard Shortcuts")
@@ -77,11 +76,4 @@ pub fn show(ctx: &egui::Context, open: &mut bool, keybinds: &KeybindSettings, nf
                 .color(egui::Color32::from_gray(0x6E)),
         );
     });
-
-    if resp.should_close() {
-        *open = false;
-        return false;
-    }
-
-    true
 }

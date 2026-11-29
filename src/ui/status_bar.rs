@@ -161,10 +161,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
                 .size(font_size)
                 .color(muted),
         ));
-        if next_btn.hovered() {
-            // Re-draw with green color on hover.
-            // (egui buttons handle hover styling via response; we use tooltip)
-        }
         if next_btn.clicked() {
             if is_reviewed {
                 state.select_next_file();

@@ -290,7 +290,7 @@ pub struct AppState {
     /// File tree for sidebar rendering.
     pub file_tree: Vec<TreeNode>,
     /// Cached flattened tree (invalidated on toggle_dir).
-    flat_tree_cache: Option<Vec<FlatEntry>>,
+    flat_tree_cache: Vec<FlatEntry>,
     /// Set to true when selected_file changes; consumed by sidebar to scroll into view.
     pub sidebar_scroll_to_selected: bool,
     /// Rect of the diff view area (set after panel layout, used for scroll hit-testing).
@@ -406,7 +406,7 @@ impl AppState {
             sidebar_visible: settings.behavior.sidebar_width > 0.0,
             help_open: false,
             diff_stats,
-            flat_tree_cache: Some(flatten_tree(&file_tree, 0)),
+            flat_tree_cache: flatten_tree(&file_tree, 0),
             file_tree,
             sidebar_scroll_to_selected: true,
             diff_rect: None,
@@ -653,8 +653,8 @@ impl AppState {
             self.files_computed += 1;
             // Don't cache results for excluded files.
             if !self.is_file_excluded(idx) {
+                // Never rendered before, so it has no galleys to invalidate.
                 self.diff_cache.insert(idx, data);
-                self.galley_cache.borrow_mut().invalidate_file(idx);
             }
         }
 
@@ -951,13 +951,12 @@ impl AppState {
     /// Get the cached flattened file tree, recomputing if needed.
     pub fn flat_tree(&self) -> &[FlatEntry] {
         // Cache is always populated after construction; treat absence as empty.
-        static EMPTY: &[FlatEntry] = &[];
-        self.flat_tree_cache.as_deref().unwrap_or(EMPTY)
+        &self.flat_tree_cache
     }
 
     /// Invalidate and rebuild the flattened tree cache (call after toggle_dir).
     pub fn rebuild_flat_tree(&mut self) {
-        self.flat_tree_cache = Some(flatten_tree(&self.file_tree, 0));
+        self.flat_tree_cache = flatten_tree(&self.file_tree, 0);
     }
 
     /// Select a file by index. Resets scroll position.

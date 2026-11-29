@@ -181,7 +181,6 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
             input::handle_input(&ctx, state, 0);
         }
         show_loading_spinner(ui);
-        ctx.request_repaint();
         return;
     }
 
@@ -207,7 +206,6 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
     // Re-check: if selected file changed during input handling and diff isn't ready, bail to loading.
     if !state.diff_cache.contains_key(&state.selected_file()) {
         show_loading_spinner(ui);
-        ctx.request_repaint();
         return;
     }
     // Input may have switched the file or toggled the mode.
@@ -270,7 +268,6 @@ fn show_inner(ui: &mut egui::Ui, state: &mut AppState, handle_input_enabled: boo
                                     .color(egui::Color32::from_gray(0x8B))
                                     .size(14.0),
                             );
-                            ctx.request_repaint();
                         } else {
                             ui.label(
                                 egui::RichText::new(msg)
