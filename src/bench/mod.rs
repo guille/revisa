@@ -17,7 +17,7 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 use crate::app::{self, FileDiffData, LineIndex};
-use crate::domain::diff::{DiffOp, LineDiff, leading_equal_lines};
+use crate::domain::diff::{DiffOp, LineDiff, diff_lines, leading_equal_lines};
 use crate::domain::file_pair::{self, FileChangeKind, FilePair};
 use crate::domain::fold::FoldState;
 use crate::domain::search::{self, SearchableFileData};
@@ -417,15 +417,15 @@ pub fn run(opts: &Options) {
                             b.fold_row_height,
                         )
                     } else {
-                        app::compute_diff_from_contents_with_diff(
+                        let diff = diff_lines(old.content(), new.content());
+                        app::compose_diff_data(
                             old,
                             new,
-                            None::<LineDiff>,
+                            &diff,
                             &name,
                             &old_name,
                             &highlighter,
                             &settings,
-                            false,
                         )
                     }
                 })

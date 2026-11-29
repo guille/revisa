@@ -477,68 +477,23 @@ impl AppState {
 
         let diff_stats: Vec<Option<DiffStat>> = phase1.iter().map(|p| p.stat).collect();
 
-        // Phase 2: Compute full diff data for file 0 using cached contents + diff.
+        // Phase 2: build file 0 (shown first) and every placeholder now, so the
+        // background thread only computes real diffs.
         let mut diff_cache = HashMap::new();
-        let fold_ctx = settings.behavior.fold_context;
-        let fold_exp = settings.behavior.fold_expand_step;
-        let fold_rh = settings.behavior.fold_row_height;
         let mut cached_contents: Vec<Option<PairDiff>> = phase1.into_iter().map(Some).collect();
-
-        if !file_pairs.is_empty() {
-            let first = cached_contents[0]
-                .take()
-                .expect("phase 1 populated entry 0");
-            let data = if first.binary {
-                FileDiffData::binary_placeholder(fold_ctx, fold_exp, fold_rh)
-            } else {
-                let filename = file_pairs[0].relative_path.to_string_lossy();
-                let old_filename = file_pairs[0]
-                    .old_relative_path
-                    .as_ref()
-                    .map_or_else(|| filename.clone(), |p| p.to_string_lossy());
-                compute_diff_from_contents_with_diff(
-                    first.old_lines,
-                    first.new_lines,
-                    Some(first.diff),
-                    &filename,
-                    &old_filename,
-                    &highlighter,
-                    &settings,
-                    false,
-                )
-            };
-            diff_cache.insert(0, data);
-        }
-
-        // Phase 3: Spawn background thread to compute remaining files using cached data.
-        // Pre-filter: create placeholders for large and binary files so the bg thread skips them.
-        for (i, entry) in cached_contents.iter_mut().enumerate().skip(1) {
-            if let Some(p) = entry.as_ref() {
-                let (old_lines, new_lines) = (p.old_lines.len(), p.new_lines.len());
-                if p.binary {
-                    diff_cache.insert(
-                        i,
-                        FileDiffData::binary_placeholder(fold_ctx, fold_exp, fold_rh),
-                    );
-                    *entry = None;
-                } else if max_lines > 0 && (old_lines > max_lines || new_lines > max_lines) {
-                    let msg = format!(
-                        "File too large for diff ({old_lines} / {new_lines} lines, limit {max_lines})",
-                    );
-                    diff_cache.insert(
-                        i,
-                        FileDiffData::too_large_placeholder(&msg, fold_ctx, fold_exp, fold_rh),
-                    );
-                    *entry = None;
-                }
+        for (i, slot) in cached_contents.iter_mut().enumerate() {
+            let is_placeholder = slot.as_ref().is_some_and(PairDiff::is_placeholder);
+            if i == 0 || is_placeholder {
+                let read = slot.take().expect("phase 1 populated every entry");
+                diff_cache.insert(
+                    i,
+                    file_diff_data(&file_pairs[i], read, &highlighter, &settings),
+                );
             }
         }
 
         let (bg_tx, bg_results) = std::sync::mpsc::channel();
-        // files_computed includes file 0 (eager) + too-large files (placeholders created above).
-        // Force-computed files don't re-increment this; they replace existing placeholders.
-        let files_computed =
-            usize::from(!file_pairs.is_empty()) + diff_cache.len().saturating_sub(1);
+        let files_computed = diff_cache.len();
 
         if file_pairs.len() > 1 {
             let hl = Arc::clone(&highlighter);
@@ -549,26 +504,11 @@ impl AppState {
                 cached_contents
                     .into_par_iter()
                     .enumerate()
-                    .skip(1)
                     .for_each(|(i, cached)| {
-                        let Some(cached) = cached else {
-                            return; // skipped (binary/too large, already has placeholder)
+                        let Some(read) = cached else {
+                            return; // already built in phase 2
                         };
-                        let filename = pairs[i].relative_path.to_string_lossy();
-                        let old_filename = pairs[i]
-                            .old_relative_path
-                            .as_ref()
-                            .map_or_else(|| filename.clone(), |p| p.to_string_lossy());
-                        let data = compute_diff_from_contents_with_diff(
-                            cached.old_lines,
-                            cached.new_lines,
-                            Some(cached.diff),
-                            &filename,
-                            &old_filename,
-                            &hl,
-                            &bg_settings,
-                            false,
-                        );
+                        let data = file_diff_data(&pairs[i], read, &hl, &bg_settings);
                         let _ = bg_tx.send((i, data));
                         // Deadline instead of immediate: completions within the
                         // window share one repaint, so the load doesn't drive
@@ -615,29 +555,7 @@ impl AppState {
             // Unlimited: force-compute exists to diff files over the limit.
             let read = read_and_diff(&pair, 0);
             let stat = read.stat;
-            let data = if read.binary {
-                FileDiffData::binary_placeholder(
-                    settings.behavior.fold_context,
-                    settings.behavior.fold_expand_step,
-                    settings.behavior.fold_row_height,
-                )
-            } else {
-                let filename = pair.relative_path.to_string_lossy();
-                let old_filename = pair
-                    .old_relative_path
-                    .as_ref()
-                    .map_or_else(|| filename.clone(), |p| p.to_string_lossy());
-                compute_diff_from_contents_with_diff(
-                    read.old_lines,
-                    read.new_lines,
-                    Some(read.diff),
-                    &filename,
-                    &old_filename,
-                    &hl,
-                    &settings,
-                    true, // skip size guard
-                )
-            };
+            let data = file_diff_data(&pair, read, &hl, &settings);
             let _ = tx.send((data, stat));
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
@@ -789,29 +707,7 @@ impl AppState {
         let diff_stats: Vec<Option<DiffStat>> = phase1.iter().map(|p| p.stat).collect();
         let mut diff_cache = HashMap::new();
         for (i, read) in phase1.into_iter().enumerate() {
-            let data = if read.binary {
-                FileDiffData::binary_placeholder(
-                    defaults.behavior.fold_context,
-                    defaults.behavior.fold_expand_step,
-                    defaults.behavior.fold_row_height,
-                )
-            } else {
-                let filename = file_pairs[i].relative_path.to_string_lossy();
-                let old_filename = file_pairs[i]
-                    .old_relative_path
-                    .as_ref()
-                    .map_or_else(|| filename.clone(), |p| p.to_string_lossy());
-                compute_diff_from_contents_with_diff(
-                    read.old_lines,
-                    read.new_lines,
-                    Some(read.diff),
-                    &filename,
-                    &old_filename,
-                    &highlighter,
-                    &defaults,
-                    false,
-                )
-            };
+            let data = file_diff_data(&file_pairs[i], read, &highlighter, &defaults);
             diff_cache.insert(i, data);
         }
         let files_computed = file_pairs.len();
@@ -1148,10 +1044,9 @@ fn read_text_file(path: &Path) -> Option<String> {
 }
 
 /// Both sides of a file pair, read and line-diffed. The raw input to
-/// [`compute_diff_from_contents_with_diff`], which turns it into the rendered
-/// [`FileDiffData`].
+/// [`file_diff_data`], which turns it into the rendered [`FileDiffData`].
 pub struct PairDiff {
-    /// `None` when the diff was skipped (line count over `max_lines`);
+    /// `None` when the diff was skipped (binary, or line count over `max_lines`);
     /// `diff` is empty in that case.
     pub stat: Option<DiffStat>,
     /// Indexed here, on the worker that already holds the content, so the
@@ -1179,7 +1074,7 @@ pub fn read_and_diff(pair: &FilePair, max_lines: usize) -> PairDiff {
     let new_lines = LineIndex::new(new_result.flatten().unwrap_or_default());
 
     let over_limit = max_lines > 0 && (old_lines.len() > max_lines || new_lines.len() > max_lines);
-    let (diff, stat) = if over_limit {
+    let (diff, stat) = if binary || over_limit {
         (LineDiff::default(), None)
     } else {
         let diff = diff_lines(old_lines.content(), new_lines.content());
@@ -1195,18 +1090,61 @@ pub fn read_and_diff(pair: &FilePair, max_lines: usize) -> PairDiff {
     }
 }
 
-/// Core diff computation. If `pre_diff` is `Some`, reuses the pre-computed diff ops
-/// instead of running `diff_lines` again.
-#[allow(clippy::too_many_arguments)]
-pub fn compute_diff_from_contents_with_diff(
+impl PairDiff {
+    /// Rendered as a placeholder rather than a diff: binary, or over the size limit.
+    fn is_placeholder(&self) -> bool {
+        self.binary || self.stat.is_none()
+    }
+}
+
+/// What the diff view shows for a read pair: a binary or too-large
+/// placeholder, or the full diff.
+pub fn file_diff_data(
+    pair: &FilePair,
+    read: PairDiff,
+    highlighter: &Highlighter,
+    settings: &crate::domain::settings::Settings,
+) -> FileDiffData {
+    let b = &settings.behavior;
+    let (fold_ctx, fold_exp, fold_rh) = (b.fold_context, b.fold_expand_step, b.fold_row_height);
+    if read.binary {
+        return FileDiffData::binary_placeholder(fold_ctx, fold_exp, fold_rh);
+    }
+    if read.stat.is_none() {
+        let msg = format!(
+            "File too large for diff ({} / {} lines, limit {})",
+            read.old_lines.len(),
+            read.new_lines.len(),
+            b.max_diff_lines,
+        );
+        return FileDiffData::too_large_placeholder(&msg, fold_ctx, fold_exp, fold_rh);
+    }
+    let filename = pair.relative_path.to_string_lossy();
+    let old_filename = pair
+        .old_relative_path
+        .as_ref()
+        .map_or_else(|| filename.clone(), |p| p.to_string_lossy());
+    compose_diff_data(
+        read.old_lines,
+        read.new_lines,
+        &read.diff,
+        &filename,
+        &old_filename,
+        highlighter,
+        settings,
+    )
+}
+
+/// Build the full rendered diff (rows, hunks, highlighting, inline spans) for
+/// a pair of texts and their line diff.
+pub fn compose_diff_data(
     old_lines: LineIndex,
     new_lines: LineIndex,
-    pre_diff: Option<LineDiff>,
+    diff: &LineDiff,
     filename: &str,
     old_filename: &str,
     highlighter: &Highlighter,
     settings: &crate::domain::settings::Settings,
-    skip_size_guard: bool,
 ) -> FileDiffData {
     let colors = &settings.colors;
     let diff_bg_colors = DiffBgColors {
@@ -1218,23 +1156,7 @@ pub fn compute_diff_from_contents_with_diff(
     let fold_ctx = settings.behavior.fold_context;
     let fold_exp = settings.behavior.fold_expand_step;
     let fold_rh = settings.behavior.fold_row_height;
-    let max_lines = settings.behavior.max_diff_lines;
-
-    // Size guard: skip expensive computation for very large files.
-    if !skip_size_guard
-        && max_lines > 0
-        && (old_lines.len() > max_lines || new_lines.len() > max_lines)
-    {
-        let msg = format!(
-            "File too large for diff ({} / {} lines, limit {max_lines})",
-            old_lines.len(),
-            new_lines.len(),
-        );
-        return FileDiffData::too_large_placeholder(&msg, fold_ctx, fold_exp, fold_rh);
-    }
-
     let (old_content, new_content) = (old_lines.content(), new_lines.content());
-    let diff = pre_diff.unwrap_or_else(|| diff_lines(old_content, new_content));
     let aligned_rows = build_aligned_rows(&diff.ops);
     let hunks = extract_hunks(&aligned_rows, HUNK_CONTEXT);
 
@@ -1955,12 +1877,10 @@ mod tests {
         }
     }
 
-    /// The `AppState::new` pre-filter, which substitutes placeholders for
-    /// oversized and binary files so the background pass skips them. It runs
-    /// only for indices >= 1 (file 0 is computed eagerly), and it reads the
-    /// line counts carried on `PairDiff` rather than rescanning the content.
+    /// `AppState::new` builds placeholders for oversized and binary files up
+    /// front, reading the line counts carried on `PairDiff`.
     #[test]
-    fn prefilter_substitutes_placeholders_past_file_zero() {
+    fn new_builds_placeholders_for_large_and_binary_files() {
         use crate::domain::file_pair::walk_and_pair;
         use crate::domain::review_state::ReviewState;
 
@@ -1973,7 +1893,7 @@ mod tests {
         };
 
         // Names chosen so the small file sorts first: the other two then land
-        // past index 0, which is the only place the pre-filter looks.
+        // past index 0, which is built eagerly regardless.
         write(&left, "a_small.txt", b"one\ntwo\nthree\n");
         write(&right, "a_small.txt", b"one\nTWO\nthree\n");
         let big_old = "old line\n".repeat(20);
@@ -2046,5 +1966,7 @@ mod tests {
         // Binary is checked before size, and yields a different placeholder.
         assert!(state.diff_cache[&binary].binary);
         assert!(state.diff_cache[&binary].too_large_message.is_none());
+        // Binary content isn't line-diffed, so it contributes no line counts.
+        assert!(state.diff_stats[binary].is_none());
     }
 }
