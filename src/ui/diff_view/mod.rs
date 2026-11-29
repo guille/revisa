@@ -466,11 +466,6 @@ fn render_header_and_dispatch(
     if header_actions.open_editor_clicked {
         state.open_in_editor();
     }
-    // Consume deferred copy from keybind handler.
-    if let Some(path) = state.pending_copy_path.take() {
-        ui.ctx().copy_text(path);
-        state.copied_at = Some(std::time::Instant::now());
-    }
     // Wake up exactly once, when the "copied" feedback expires.
     if let Some(t) = state.copied_at {
         let remaining = COPY_FEEDBACK_SECS - t.elapsed().as_secs_f32();

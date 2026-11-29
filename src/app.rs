@@ -329,8 +329,6 @@ pub struct AppState {
     pub editor_cmd: Option<String>,
     /// Timestamp when the path was last copied to clipboard (for feedback indicator).
     pub copied_at: Option<std::time::Instant>,
-    /// Deferred clipboard copy (set by keybind handler, consumed by UI).
-    pub pending_copy_path: Option<String>,
     /// Deferred picker open request (set by header icon click, consumed by main loop).
     pub pending_open_picker: bool,
     /// Whether the quick picker overlay is currently open.
@@ -435,7 +433,6 @@ impl AppState {
                 .or_else(|| std::env::var("VISUAL").ok())
                 .or_else(|| std::env::var("EDITOR").ok()),
             copied_at: None,
-            pending_copy_path: None,
             pending_open_picker: false,
             picker_open: false,
             ppi_stable_frames: 0,

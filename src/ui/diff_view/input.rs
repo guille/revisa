@@ -23,6 +23,8 @@ const VELOCITY_EMA_MAX_ALPHA: f32 = 0.6;
 pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows: usize) {
     let line_height = state.settings.behavior.line_height;
     let kb = state.settings.keybinds;
+    // copy_text can't run inside ctx.input: it needs the context lock input holds.
+    let mut copy_path = None;
     ctx.input(|input| {
         // Only process scroll events if the pointer is over the diff panel area.
         let pointer_over_diff = state.diff_rect.is_some_and(|rect| {
@@ -210,8 +212,7 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                         .relative_path
                         .to_string_lossy()
                         .to_string();
-                    state.pending_copy_path = Some(path);
-                    state.copied_at = Some(std::time::Instant::now());
+                    copy_path = Some(path);
                 } else {
                     // Standard navigation keys (not configurable).
                     match key {
@@ -251,6 +252,10 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
             }
         }
     });
+    if let Some(path) = copy_path {
+        ctx.copy_text(path);
+        state.copied_at = Some(std::time::Instant::now());
+    }
 
     // Fold separator click detection.
     // Check if the user clicked on a fold separator row and expand accordingly.
