@@ -882,8 +882,8 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::file_diff::LineIndex;
     use crate::domain::file_diff::test_support::{make_diff_data, make_diff_data_with_hunks};
+    use crate::domain::file_diff::{LineIndex, Placeholder};
     use crate::domain::file_pair::FileChangeKind;
     use crate::domain::hunk::{AlignedRow, Hunk};
     use crate::highlight::StyledRows;
@@ -1265,9 +1265,7 @@ mod tests {
                 left_styled: StyledRows::default(),
                 right_styled: StyledRows::default(),
                 styles: vec![],
-                too_large_message: None,
-                binary: false,
-                failed: false,
+                placeholder: None,
                 fold_state: crate::domain::fold::FoldState::new(&[], &[], 3, 5, 20),
             },
         );
@@ -1366,23 +1364,23 @@ mod tests {
 
         // Under the limit and computed eagerly — a real diff, not a placeholder.
         let small_data = &state.diff_cache[&small];
-        assert!(small_data.too_large_message.is_none());
-        assert!(!small_data.binary);
+        assert_eq!(small_data.placeholder, None);
         assert!(!small_data.aligned_rows.is_empty());
 
         // 20 lines a side against a limit of 10. The counts in the message come
         // from `PairDiff`, so a wrong count here means the wrong field was read.
-        let msg = state.diff_cache[&large]
-            .too_large_message
-            .as_deref()
-            .expect("oversized file should get a too-large placeholder");
+        let Some(Placeholder::TooLarge(msg)) = &state.diff_cache[&large].placeholder else {
+            panic!("oversized file should get a too-large placeholder");
+        };
         assert!(msg.contains("20 / 20"), "unexpected message: {msg}");
         assert!(msg.contains("limit 10"), "unexpected message: {msg}");
         assert!(state.diff_cache[&large].aligned_rows.is_empty());
 
         // Binary is checked before size, and yields a different placeholder.
-        assert!(state.diff_cache[&binary].binary);
-        assert!(state.diff_cache[&binary].too_large_message.is_none());
+        assert_eq!(
+            state.diff_cache[&binary].placeholder,
+            Some(Placeholder::Binary)
+        );
         // Binary content isn't line-diffed, so it contributes no line counts.
         assert!(state.diff_stats[binary].is_none());
     }
@@ -1470,7 +1468,8 @@ mod tests {
         assert_eq!(s.files_computed, computed + 1);
         assert!(s.force_computing.is_empty());
         assert!(s.diff_stats[1].is_none());
-        assert!(s.diff_cache[&0].failed && s.diff_cache[&1].failed);
+        assert_eq!(s.diff_cache[&0].placeholder, Some(Placeholder::Failed));
+        assert_eq!(s.diff_cache[&1].placeholder, Some(Placeholder::Failed));
     }
 
     #[test]

@@ -2,7 +2,7 @@ mod header;
 mod input;
 
 use crate::app::AppState;
-use crate::domain::file_diff::FileDiffData;
+use crate::domain::file_diff::{FileDiffData, Placeholder};
 use crate::domain::fold::{DiffMode, FoldControls, FoldState, Segment, UnifiedSubRow};
 use crate::domain::hunk::AlignedRow;
 use crate::domain::settings::Settings;
@@ -246,52 +246,50 @@ fn show_inner(
             let scroll_y_offset = state.scroll.y % line_height;
             let scroll_x = state.scroll.x;
 
-            // Borrow diff data immutably for rendering.
-            // If file is too large, show a centered message with a "Calculate anyway" button.
-            if let Some(msg) = state.diff_cache[&selected].too_large_message.clone() {
-                let is_computing = state.force_computing.contains(&selected);
-                let available = ui.available_size();
-                ui.allocate_ui_with_layout(
-                    available,
-                    egui::Layout::top_down(egui::Align::Center),
-                    |ui| {
-                        ui.add_space((available.y / 2.0 - 40.0).max(0.0));
-                        if is_computing {
-                            ui.add(egui::Spinner::new().size(24.0));
-                            ui.add_space(8.0);
-                            ui.label(
-                                egui::RichText::new("Computing diff...")
-                                    .color(egui::Color32::from_gray(0x8B))
-                                    .size(14.0),
-                            );
-                        } else {
-                            ui.label(
-                                egui::RichText::new(msg)
-                                    .size(16.0)
-                                    .color(egui::Color32::from_gray(0xAA))
-                                    .italics(),
-                            );
-                            ui.add_space(16.0);
-                            let btn = egui::Button::new(
-                                egui::RichText::new("Calculate anyway").size(14.0),
-                            )
-                            .corner_radius(6.0)
-                            .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(0x5A)));
-                            if ui.add_sized(egui::vec2(160.0, 32.0), btn).clicked() {
-                                state.dispatch_force_compute(selected);
+            // Placeholders show a centered notice instead of the diff.
+            let notice = match &state.diff_cache[&selected].placeholder {
+                None => None,
+                Some(Placeholder::Binary) => Some("Binary file contents not shown"),
+                Some(Placeholder::Failed) => Some("Couldn't compute this diff"),
+                // Offers a "Calculate anyway" button under the message.
+                Some(Placeholder::TooLarge(msg)) => {
+                    let msg = msg.clone();
+                    let is_computing = state.force_computing.contains(&selected);
+                    let available = ui.available_size();
+                    ui.allocate_ui_with_layout(
+                        available,
+                        egui::Layout::top_down(egui::Align::Center),
+                        |ui| {
+                            ui.add_space((available.y / 2.0 - 40.0).max(0.0));
+                            if is_computing {
+                                ui.add(egui::Spinner::new().size(24.0));
+                                ui.add_space(8.0);
+                                ui.label(
+                                    egui::RichText::new("Computing diff...")
+                                        .color(egui::Color32::from_gray(0x8B))
+                                        .size(14.0),
+                                );
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(msg)
+                                        .size(16.0)
+                                        .color(egui::Color32::from_gray(0xAA))
+                                        .italics(),
+                                );
+                                ui.add_space(16.0);
+                                let btn = egui::Button::new(
+                                    egui::RichText::new("Calculate anyway").size(14.0),
+                                )
+                                .corner_radius(6.0)
+                                .stroke(egui::Stroke::new(1.0, egui::Color32::from_gray(0x5A)));
+                                if ui.add_sized(egui::vec2(160.0, 32.0), btn).clicked() {
+                                    state.dispatch_force_compute(selected);
+                                }
                             }
-                        }
-                    },
-                );
-                return (0.0, diff_mode);
-            }
-
-            let notice = if state.diff_cache[&selected].binary {
-                Some("Binary file contents not shown")
-            } else if state.diff_cache[&selected].failed {
-                Some("Couldn't compute this diff")
-            } else {
-                None
+                        },
+                    );
+                    return (0.0, diff_mode);
+                }
             };
             if let Some(notice) = notice {
                 let available = ui.available_size();

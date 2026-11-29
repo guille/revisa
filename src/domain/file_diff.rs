@@ -115,6 +115,17 @@ impl LineIndex {
     }
 }
 
+/// Why a file shows a notice instead of its diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Placeholder {
+    /// Over the line limit; offers "Calculate anyway". Holds the notice text.
+    TooLarge(String),
+    /// Non-UTF-8 content.
+    Binary,
+    /// Computing the diff panicked.
+    Failed,
+}
+
 /// Per-file computed diff data, cached after first load.
 pub struct FileDiffData {
     // Arc-shared with `SearchableFileData` so search snapshots are cheap.
@@ -128,12 +139,8 @@ pub struct FileDiffData {
     pub right_styled: StyledRows,
     /// De-duplicated styles referenced by `left_styled`/`right_styled`.
     pub styles: Vec<SpanStyle>,
-    /// If set, this file was too large for full diff computation.
-    pub too_large_message: Option<String>,
-    /// Whether this file is binary (non-UTF-8 content).
-    pub binary: bool,
-    /// Whether computing this file's diff panicked.
-    pub failed: bool,
+    /// If set, the file shows this notice instead of a diff.
+    pub placeholder: Option<Placeholder>,
     /// Fold state for collapsing unchanged regions.
     pub fold_state: FoldState,
 }
@@ -181,9 +188,9 @@ impl FileDiffData {
             })
     }
 
-    /// Create a placeholder for files that exceed the size limit.
-    pub fn too_large_placeholder(
-        msg: &str,
+    /// Create a file that shows `kind`'s notice instead of a diff.
+    pub fn placeholder(
+        kind: Placeholder,
         fold_ctx: usize,
         fold_exp: usize,
         fold_rh: usize,
@@ -196,41 +203,7 @@ impl FileDiffData {
             left_styled: StyledRows::default(),
             right_styled: StyledRows::default(),
             styles: vec![],
-            too_large_message: Some(msg.to_string()),
-            binary: false,
-            failed: false,
-            fold_state: FoldState::new(&[], &[], fold_ctx, fold_exp, fold_rh),
-        }
-    }
-
-    pub fn failed_placeholder(fold_ctx: usize, fold_exp: usize, fold_rh: usize) -> Self {
-        Self {
-            old_lines: Arc::new(LineIndex::empty()),
-            new_lines: Arc::new(LineIndex::empty()),
-            aligned_rows: Arc::new(vec![]),
-            hunks: vec![],
-            left_styled: StyledRows::default(),
-            right_styled: StyledRows::default(),
-            styles: vec![],
-            too_large_message: None,
-            binary: false,
-            failed: true,
-            fold_state: FoldState::new(&[], &[], fold_ctx, fold_exp, fold_rh),
-        }
-    }
-
-    pub fn binary_placeholder(fold_ctx: usize, fold_exp: usize, fold_rh: usize) -> Self {
-        Self {
-            old_lines: Arc::new(LineIndex::empty()),
-            new_lines: Arc::new(LineIndex::empty()),
-            aligned_rows: Arc::new(vec![]),
-            hunks: vec![],
-            left_styled: StyledRows::default(),
-            right_styled: StyledRows::default(),
-            styles: vec![],
-            too_large_message: None,
-            binary: true,
-            failed: false,
+            placeholder: Some(kind),
             fold_state: FoldState::new(&[], &[], fold_ctx, fold_exp, fold_rh),
         }
     }
@@ -311,7 +284,12 @@ impl PairDiff {
 /// What the diff view shows for a pair whose diff computation panicked.
 pub fn failed_diff_data(settings: &crate::domain::settings::Settings) -> FileDiffData {
     let b = &settings.behavior;
-    FileDiffData::failed_placeholder(b.fold_context, b.fold_expand_step, b.fold_row_height)
+    FileDiffData::placeholder(
+        Placeholder::Failed,
+        b.fold_context,
+        b.fold_expand_step,
+        b.fold_row_height,
+    )
 }
 
 /// What the diff view shows for a read pair: a binary or too-large
@@ -325,7 +303,7 @@ pub fn file_diff_data(
     let b = &settings.behavior;
     let (fold_ctx, fold_exp, fold_rh) = (b.fold_context, b.fold_expand_step, b.fold_row_height);
     if read.binary {
-        return FileDiffData::binary_placeholder(fold_ctx, fold_exp, fold_rh);
+        return FileDiffData::placeholder(Placeholder::Binary, fold_ctx, fold_exp, fold_rh);
     }
     if read.stat.is_none() {
         let msg = format!(
@@ -334,7 +312,7 @@ pub fn file_diff_data(
             read.new_lines.len(),
             b.max_diff_lines,
         );
-        return FileDiffData::too_large_placeholder(&msg, fold_ctx, fold_exp, fold_rh);
+        return FileDiffData::placeholder(Placeholder::TooLarge(msg), fold_ctx, fold_exp, fold_rh);
     }
     let filename = pair.relative_path.to_string_lossy();
     let old_filename = pair
@@ -497,9 +475,7 @@ pub fn compose_diff_data(
         left_styled,
         right_styled,
         styles: interner.finish(),
-        too_large_message: None,
-        binary: false,
-        failed: false,
+        placeholder: None,
         fold_state,
     }
 }
@@ -576,9 +552,7 @@ pub(crate) mod test_support {
             left_styled: crate::highlight::StyledRows::default(),
             right_styled: crate::highlight::StyledRows::default(),
             styles: Vec::new(),
-            too_large_message: None,
-            binary: false,
-            failed: false,
+            placeholder: None,
         }
     }
 }

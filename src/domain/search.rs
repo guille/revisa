@@ -340,7 +340,7 @@ impl SearchableFileData {
             aligned_rows: std::sync::Arc::clone(&data.aligned_rows),
             old_lines: std::sync::Arc::clone(&data.old_lines),
             new_lines: std::sync::Arc::clone(&data.new_lines),
-            skip: data.too_large_message.is_some() || data.binary || data.failed,
+            skip: data.placeholder.is_some(),
         }
     }
 }
@@ -538,9 +538,7 @@ mod tests {
             left_styled: crate::highlight::StyledRows::default(),
             right_styled: crate::highlight::StyledRows::default(),
             styles: Vec::new(),
-            too_large_message: None,
-            binary: false,
-            failed: false,
+            placeholder: None,
         }
     }
 
@@ -746,7 +744,9 @@ mod tests {
                 modified: false,
             }],
         );
-        data.too_large_message = Some("Too large".into());
+        data.placeholder = Some(crate::domain::file_diff::Placeholder::TooLarge(
+            "Too large".into(),
+        ));
 
         let matches = compute_file_matches(0, &SearchableFileData::from_diff_data(&data), "hello");
         assert_eq!(matches, []);

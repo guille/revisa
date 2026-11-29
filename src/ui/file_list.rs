@@ -1,5 +1,6 @@
 use crate::app::AppState;
 use crate::domain::diff::DiffStat;
+use crate::domain::file_diff::Placeholder;
 use crate::domain::file_pair::FileChangeKind;
 use crate::domain::file_tree::{FlatEntryKind, toggle_dir};
 use eframe::egui;
@@ -402,7 +403,10 @@ fn render_file_row_inner(
     }
 
     // Filename + diff stats.
-    let is_binary = state.diff_cache.get(&file_idx).is_some_and(|d| d.binary);
+    let is_binary = state
+        .diff_cache
+        .get(&file_idx)
+        .is_some_and(|d| d.placeholder == Some(Placeholder::Binary));
     let stat_text = if is_binary {
         Some(BIN_LABEL.to_string())
     } else if let Some(s) = stat {

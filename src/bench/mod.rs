@@ -411,7 +411,8 @@ pub fn run(opts: &Options) {
                 .into_iter()
                 .map(|(old, new, name, old_name, is_binary)| {
                     if is_binary {
-                        FileDiffData::binary_placeholder(
+                        FileDiffData::placeholder(
+                            crate::domain::file_diff::Placeholder::Binary,
                             b.fold_context,
                             b.fold_expand_step,
                             b.fold_row_height,
