@@ -2,7 +2,7 @@ use std::ops::Range;
 use std::path::Path;
 use syntect::highlighting::{
     Color as SyntectColor, FontStyle as SyntectFontStyle, HighlightIterator, HighlightState,
-    Style as SyntectStyle, Theme, ThemeSet,
+    Highlighter as ThemeHighlighter, Style as SyntectStyle, Theme, ThemeSet,
 };
 use syntect::parsing::{ParseState, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet};
 
@@ -160,22 +160,79 @@ const MAX_HIGHLIGHT_LINE_BYTES: usize = 1_000;
 
 type Ops = Vec<(usize, ScopeStackOp)>;
 
-/// A parse in progress: its state, plus the row each parsed line came from,
-/// since corrections name lines by parser count and skipped rows are not parsed.
-/// The state is gone after a parse error, which leaves it unusable.
+/// Final rows are coloured in batches of this many: alternating parse and
+/// colour on every line costs ~2% in cycles.
+const COLOUR_BATCH: usize = 64;
+
+/// A row not yet coloured: inside an open branch, or final and waiting for a
+/// batch. `line` is the parser's 1-based count, which corrections use.
 #[derive(Clone)]
-struct Cursor {
-    state: Option<ParseState>,
-    rows: Vec<usize>,
+struct Pending<'a> {
+    text: &'a str,
+    line: Option<usize>,
+    ops: Option<Ops>,
 }
 
-impl Cursor {
-    fn new(syntax: &SyntaxReference) -> Self {
+/// A parse in progress. Only rows a `fail` could still rewrite, plus up to a
+/// batch of final ones, are held as ops. The parse state is gone after a parse
+/// error, which leaves it unusable.
+#[derive(Clone)]
+struct Cursor<'a> {
+    parse: Option<ParseState>,
+    highlight: HighlightState,
+    lines_parsed: usize,
+    pending: Vec<Pending<'a>>,
+}
+
+impl Cursor<'_> {
+    fn new(syntax: &SyntaxReference, theme: &ThemeHighlighter) -> Self {
         Self {
-            state: Some(ParseState::new(syntax)),
-            rows: Vec::new(),
+            parse: Some(ParseState::new(syntax)),
+            highlight: HighlightState::new(theme, ScopeStack::new()),
+            lines_parsed: 0,
+            pending: Vec::new(),
         }
     }
+
+    /// Colour every pending row into `out`, in order.
+    fn flush(
+        &mut self,
+        theme: &ThemeHighlighter,
+        buf: &mut String,
+        out: &mut Vec<Vec<SyntaxSpan>>,
+    ) {
+        for row in self.pending.drain(..) {
+            out.push(match row.ops {
+                Some(ops) => colour_row(theme, &mut self.highlight, row.text, &ops, buf),
+                None => Vec::new(),
+            });
+        }
+    }
+}
+
+fn colour_row(
+    theme: &ThemeHighlighter,
+    state: &mut HighlightState,
+    line: &str,
+    ops: &[(usize, ScopeStackOp)],
+    buf: &mut String,
+) -> Vec<SyntaxSpan> {
+    buf.clear();
+    buf.push_str(line);
+    buf.push('\n');
+    let mut offset = 0;
+    HighlightIterator::new(state, ops, buf, theme)
+        .filter_map(|(style, text)| {
+            // Trim the trailing newline we added.
+            let len = text.len().min(line.len().saturating_sub(offset));
+            let span = SyntaxSpan {
+                range: offset..offset + len,
+                style,
+            };
+            offset += text.len();
+            (len > 0).then_some(span)
+        })
+        .collect()
 }
 
 /// Global highlighting resources (loaded once).
@@ -272,105 +329,114 @@ impl Highlighter {
             .take(shared_prefix)
             .take_while(|(a, b)| a == b)
             .count();
+        let theme = ThemeHighlighter::new(&self.theme);
         let mut buf = String::with_capacity(256);
-        let mut old_cursor = Cursor::new(old_syntax);
-        let mut old_ops = Vec::with_capacity(old_lines.len());
-        self.parse_into(&mut old_cursor, &old_lines[..split], &mut buf, &mut old_ops);
+        let mut old_cursor = Cursor::new(old_syntax, &theme);
+        let mut old_out = Vec::with_capacity(old_lines.len());
+        self.parse_into(
+            &theme,
+            &mut old_cursor,
+            &old_lines[..split],
+            &mut buf,
+            &mut old_out,
+        );
 
         // A branch open at the split can resolve differently on each side and
-        // correct prefix rows on one side only, so each side owns its table.
+        // correct the pending prefix rows on one side only.
         let mut new_cursor = old_cursor.clone();
-        let mut new_ops = old_ops.clone();
-        self.parse_into(&mut old_cursor, &old_lines[split..], &mut buf, &mut old_ops);
-        self.parse_into(&mut new_cursor, &new_lines[split..], &mut buf, &mut new_ops);
+        let mut new_out = old_out.clone();
+        self.parse_into(
+            &theme,
+            &mut old_cursor,
+            &old_lines[split..],
+            &mut buf,
+            &mut old_out,
+        );
+        self.parse_into(
+            &theme,
+            &mut new_cursor,
+            &new_lines[split..],
+            &mut buf,
+            &mut new_out,
+        );
+        old_cursor.flush(&theme, &mut buf, &mut old_out);
+        new_cursor.flush(&theme, &mut buf, &mut new_out);
 
         (
-            self.colour(&old_lines, &old_ops, &mut buf),
-            self.colour(&new_lines, &new_ops, &mut buf),
+            HighlightedFile { lines: old_out },
+            HighlightedFile { lines: new_out },
         )
     }
 
     fn highlight_with(&self, syntax: &SyntaxReference, content: &str) -> HighlightedFile {
         let lines: Vec<&str> = content.lines().collect();
+        let theme = ThemeHighlighter::new(&self.theme);
+        let mut cursor = Cursor::new(syntax, &theme);
         let mut buf = String::with_capacity(256);
-        let mut ops = Vec::with_capacity(lines.len());
-        self.parse_into(&mut Cursor::new(syntax), &lines, &mut buf, &mut ops);
-        self.colour(&lines, &ops, &mut buf)
+        let mut out = Vec::with_capacity(lines.len());
+        self.parse_into(&theme, &mut cursor, &lines, &mut buf, &mut out);
+        cursor.flush(&theme, &mut buf, &mut out);
+        HighlightedFile { lines: out }
     }
 
-    /// Parse `lines` as the rows following `table`, appending one entry per row
-    /// and overwriting earlier rows that a cross-line `fail` corrects.
-    fn parse_into(
+    /// Parse `lines` as the rows following `out`, appending each row's spans
+    /// once no `fail` can rewrite it. Call [`Cursor::flush`] after the last line.
+    fn parse_into<'a>(
         &self,
-        cursor: &mut Cursor,
-        lines: &[&str],
+        theme: &ThemeHighlighter,
+        cursor: &mut Cursor<'a>,
+        lines: &[&'a str],
         buf: &mut String,
-        table: &mut Vec<Option<Ops>>,
+        out: &mut Vec<Vec<SyntaxSpan>>,
     ) {
-        for line in lines {
-            let Some(state) = cursor.state.as_mut() else {
-                table.push(None);
+        for &text in lines {
+            let Some(state) = cursor.parse.as_mut() else {
+                out.push(Vec::new());
                 continue;
+            };
+            let mut row = Pending {
+                text,
+                line: None,
+                ops: None,
             };
             // Very long lines (minified content) render with the default
             // style: regex cost grows with line length — pathologically so
             // under fancy-regex — and highlighting adds nothing there.
             // The parse state carries over the skipped line unchanged.
-            if line.len() > MAX_HIGHLIGHT_LINE_BYTES {
-                table.push(None);
-                continue;
-            }
-            // syntect expects the line with its newline for state tracking.
-            buf.clear();
-            buf.push_str(line);
-            buf.push('\n');
-            let Ok(out) = state.parse_line(buf, &self.syntax_set) else {
-                cursor.state = None;
-                table.push(None);
-                continue;
-            };
-            cursor.rows.push(table.len());
-            // Later entries may re-cover earlier ones; the last one wins.
-            for (line_number, ops) in out.replayed {
-                match line_number.checked_sub(1).and_then(|i| cursor.rows.get(i)) {
-                    Some(&row) => table[row] = Some(ops),
-                    None => debug_assert!(false, "correction for unknown line {line_number}"),
+            if text.len() <= MAX_HIGHLIGHT_LINE_BYTES {
+                // syntect expects the line with its newline for state tracking.
+                buf.clear();
+                buf.push_str(text);
+                buf.push('\n');
+                cursor.lines_parsed += 1;
+                if let Ok(parsed) = state.parse_line(buf, &self.syntax_set) {
+                    // Later entries may re-cover earlier ones; the last one wins.
+                    for (line, ops) in parsed.replayed {
+                        match cursor
+                            .pending
+                            .iter_mut()
+                            .rev()
+                            .find(|p| p.line == Some(line))
+                        {
+                            Some(p) => p.ops = Some(ops),
+                            None => debug_assert!(false, "correction for unknown line {line}"),
+                        }
+                    }
+                    row.line = Some(cursor.lines_parsed);
+                    row.ops = Some(parsed.ops);
+                } else {
+                    cursor.parse = None;
                 }
             }
-            table.push(Some(out.ops));
+            cursor.pending.push(row);
+            let flush_now = match &cursor.parse {
+                None => true,
+                Some(state) => !state.is_speculative() && cursor.pending.len() >= COLOUR_BATCH,
+            };
+            if flush_now {
+                cursor.flush(theme, buf, out);
+            }
         }
-    }
-
-    /// Turn final per-row ops into spans. Rows without ops render unstyled.
-    fn colour(&self, lines: &[&str], table: &[Option<Ops>], buf: &mut String) -> HighlightedFile {
-        let highlighter = syntect::highlighting::Highlighter::new(&self.theme);
-        let mut state = HighlightState::new(&highlighter, ScopeStack::new());
-        let lines = lines
-            .iter()
-            .zip(table)
-            .map(|(line, ops)| {
-                let Some(ops) = ops else {
-                    return Vec::new();
-                };
-                buf.clear();
-                buf.push_str(line);
-                buf.push('\n');
-                let mut offset = 0;
-                HighlightIterator::new(&mut state, ops, buf, &highlighter)
-                    .filter_map(|(style, text)| {
-                        // Trim the trailing newline we added.
-                        let len = text.len().min(line.len().saturating_sub(offset));
-                        let span = SyntaxSpan {
-                            range: offset..offset + len,
-                            style,
-                        };
-                        offset += text.len();
-                        (len > 0).then_some(span)
-                    })
-                    .collect()
-            })
-            .collect();
-        HighlightedFile { lines }
     }
 
     /// Pick a syntax for `filename`, falling back to `content`'s first line
@@ -622,6 +688,24 @@ mod tests {
             // A lone `\r` is a line break to the diff but not to `str::lines`,
             // so the diff's prefix count names different lines here.
             ("a\rb\nfoo(bar);\n", "a\rb\nx\n", "x.rs", "x.rs"),
+            // A prefix longer than a colour batch: the split clones flushed
+            // rows and a pending window.
+            (
+                &format!("{}fn a() {{}}\n", "let x = 1;\n".repeat(100)),
+                &format!("{}fn b() {{}}\n", "let x = 1;\n".repeat(100)),
+                "x.rs",
+                "x.rs",
+            ),
+            // The same, with the long prefix ending inside an open branch.
+            (
+                &format!(
+                    "{}const f = (\n  a,\n): Foo => 1;\n",
+                    "let x = 1;\n".repeat(100)
+                ),
+                &format!("{}const f = (\n  a,\n);\n", "let x = 1;\n".repeat(100)),
+                "x.ts",
+                "x.ts",
+            ),
             // Rename across languages: same prefix text, different syntax.
             ("a = 1\nb = 2\n", "a = 1\nb = 3\n", "x.rs", "x.py"),
         ];
@@ -665,6 +749,20 @@ mod tests {
         assert_eq!(covered, "): Foo => ({".len());
     }
 
+    /// A branch held open for more than a colour batch must keep its rows
+    /// uncoloured until it resolves.
+    #[test]
+    fn test_highlight_branch_spanning_a_batch() {
+        let h = Highlighter::new(None);
+        let params = "  a,\n".repeat(COLOUR_BATCH + 10);
+        let content = format!("const f = (\n{params}): Foo => 1;\nlet y: Foo = 1;\n");
+        let got = h.highlight_file(&content, "x.ts");
+        let close = COLOUR_BATCH + 11;
+        let annotation = style_at(&got, close + 1, "let y: ".len());
+        assert!(annotation.is_some());
+        assert_eq!(style_at(&got, close, "): ".len()), annotation);
+    }
+
     /// A skipped long row inside the speculative window must not shift where
     /// corrections land.
     #[test]
@@ -700,22 +798,43 @@ mod tests {
     }
 
     /// End of file while a branch is still open keeps the uncorrected rows.
+    /// These are also the prefix rows of the per-side test, so its split
+    /// happens with all three rows pending.
     #[test]
     fn test_highlight_eof_while_speculative() {
         let h = Highlighter::new(None);
+        let theme = ThemeHighlighter::new(&h.theme);
         let lines = ["const f = (", "  a,", "  b"];
-        let mut cursor = Cursor::new(h.detect_syntax("x.ts", ""));
-        let mut table = Vec::new();
-        h.parse_into(&mut cursor, &lines, &mut String::new(), &mut table);
+        let mut cursor = Cursor::new(h.detect_syntax("x.ts", ""), &theme);
+        let (mut buf, mut out) = (String::new(), Vec::new());
+        h.parse_into(&theme, &mut cursor, &lines, &mut buf, &mut out);
         assert!(
             cursor
-                .state
+                .parse
                 .as_ref()
                 .is_some_and(ParseState::is_speculative)
         );
-        let got = h.colour(&lines, &table, &mut String::new());
-        assert_eq!(got.lines.len(), 3);
-        assert!(got.lines.iter().all(|row| !row.is_empty()));
+        assert_eq!((out.len(), cursor.pending.len()), (0, 3));
+        cursor.flush(&theme, &mut buf, &mut out);
+        assert_eq!(out.len(), 3);
+        assert!(out.iter().all(|row| !row.is_empty()));
+    }
+
+    /// Outside a branch, rows are coloured once a batch is final; no more
+    /// than a batch is ever held.
+    #[test]
+    fn test_highlight_holds_at_most_a_batch_outside_branches() {
+        let h = Highlighter::new(None);
+        let theme = ThemeHighlighter::new(&h.theme);
+        let content = "fn a() {}\n".repeat(3 * COLOUR_BATCH + 1);
+        let lines: Vec<&str> = content.lines().collect();
+        let mut cursor = Cursor::new(h.detect_syntax("x.rs", ""), &theme);
+        let (mut buf, mut out) = (String::new(), Vec::new());
+        h.parse_into(&theme, &mut cursor, &lines, &mut buf, &mut out);
+        assert!(cursor.pending.len() < COLOUR_BATCH);
+        assert_eq!(out.len() + cursor.pending.len(), lines.len());
+        cursor.flush(&theme, &mut buf, &mut out);
+        assert_eq!(out, h.highlight_file(&content, "x.rs").lines);
     }
 
     /// A parse error ends the cursor: that row and every later one render
