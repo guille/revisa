@@ -19,7 +19,7 @@ serde      = { version = "1", features = ["derive"] }
 similar    = "3"
 syntect    = {
   git              = "https://github.com/trishume/syntect.git",
-  rev              = "4aa78031e93ebd3e0be7278120d0bd9d2508b1a3",
+  rev              = "8e5b9a72db01a99037efde3e8852e217947d929d",
   default-features = false,
   features         = [
     "dump-create",
