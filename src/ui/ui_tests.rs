@@ -320,3 +320,53 @@ fn selecting_a_middle_file_centres_it() {
         "{above} above, {below} below"
     );
 }
+
+/// A keybind selects before the sidebar draws, so a dir click can land in the
+/// same frame; the scroll must follow the rows the click leaves behind.
+#[test]
+fn a_selection_and_a_dir_toggle_in_one_frame_still_centre_it() {
+    let (_dir, state) = many_files(300);
+    let middle = file_index(&state, "d007/f00150.rs");
+    let mut harness = harness(state, crate::ui::file_list::show);
+    let pos = harness.get_by_label("d000/").rect().center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    harness.event(egui::Event::PointerMoved(pos));
+    harness.event(button(true));
+    harness.step();
+    // The click completes on release, in the frame the keybind selects.
+    harness.state_mut().select_file(middle);
+    harness.event(button(false));
+    // The re-aimed scroll starts a frame later and animates over a few more.
+    harness.run_steps(8);
+    assert!(
+        !harness.state().file_tree().rows().iter().any(|r| matches!(
+            r.kind,
+            crate::domain::file_tree::FlatEntryKind::File { file_idx: 0, .. }
+        )),
+        "d000/ collapsed"
+    );
+    let (above, below) = rows_around(&harness, "f00150.rs");
+    assert!(
+        above > 3 && above.abs_diff(below) <= 1,
+        "{above} above, {below} below"
+    );
+}
+
+/// A row below the centre would move up if a click re-centred it.
+#[test]
+fn clicking_a_row_does_not_recentre_it() {
+    let (_dir, state) = many_files(300);
+    let mut harness = harness(state, crate::ui::file_list::show);
+    let (_, below) = rows_around(&harness, "f00010.rs");
+    assert!(below < 3, "f00010.rs is in the lower part of the viewport");
+    let top = label_top(&harness, "f00010.rs");
+    harness.get_by_label("f00010.rs").click();
+    harness.run();
+    assert_eq!(harness.state().selected_file(), 10);
+    assert_eq!(label_top(&harness, "f00010.rs"), top);
+}

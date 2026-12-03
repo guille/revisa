@@ -139,7 +139,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     ui.add_space(4.0);
 
     let style = RowStyle::for_font(sidebar_font_size);
-    match rows(ui, state, style) {
+    let scroll_pending = state.sidebar_scroll_to_selected;
+    let action = rows(ui, state, style);
+    let rows_changed = matches!(
+        action,
+        Some(RowAction::ToggleDir(_) | RowAction::ExcludeDir(_))
+    );
+    match action {
         Some(RowAction::Select(idx)) => state.select_file(idx),
         Some(RowAction::ToggleReviewed(idx)) => {
             let path = state.file_pairs[idx].relative_path.clone();
@@ -153,8 +159,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         None => {}
     }
 
-    // Consume the scroll-to-selected flag after this frame.
-    state.sidebar_scroll_to_selected = false;
+    // This frame's scroll was aimed at rows that have since moved: aim again.
+    state.sidebar_scroll_to_selected = scroll_pending && rows_changed;
+    if state.sidebar_scroll_to_selected {
+        ui.ctx().request_repaint();
+    }
 }
 
 /// What a click in the file list asks for, applied once the rows are drawn.
