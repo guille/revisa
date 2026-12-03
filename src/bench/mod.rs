@@ -34,7 +34,7 @@ pub struct Options {
     pub json: bool,
 }
 
-const SEARCH_QUERIES: &[&str] = &["fn", "config", "Data", "zzz_no_match", "übermatch"];
+const SEARCH_QUERIES: &[&str] = &["e", "fn", "config", "Data", "zzz_no_match", "übermatch"];
 const FUZZY_QUERIES: &[&str] = &["src", "handler", "core/parse", "zz"];
 const FOLD_REPS: usize = 8;
 const FUZZY_REPS: usize = 64;
@@ -489,16 +489,21 @@ pub fn run(opts: &Options) {
         }
         for query in SEARCH_QUERIES {
             let (matches, wall) = timed(iters("search"), || {
-                snapshots
+                let files = snapshots
                     .iter()
                     .enumerate()
-                    .map(|(i, snap)| search::compute_file_matches(i, snap, query).len())
-                    .sum::<usize>()
+                    .map(|(i, snap)| search::FileMatches::search(i, snap.clone(), query))
+                    .collect();
+                search::SearchResults::new(files).len()
             });
+            let bytes = matches * size_of::<search::LineMatch>();
             results.push(StageResult {
                 name: format!("search[{query}]"),
                 wall_ms: wall,
-                counters: vec![("matches", matches as f64)],
+                counters: vec![
+                    ("matches", matches as f64),
+                    ("result_mb", bytes as f64 / (1024.0 * 1024.0)),
+                ],
             });
         }
     }

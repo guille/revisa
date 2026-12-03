@@ -133,14 +133,14 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                 // conflict with typing; suppress single-key bindings.
                 if state.search.open {
                     if kb.next_file.matches_strict(*key, *modifiers) {
-                        if let Some(m) = state.search.next_match().cloned() {
-                            crate::ui::search_panel::navigate_to_match(state, &m);
+                        if let Some(m) = state.search.next_match() {
+                            crate::ui::search_panel::navigate_to_match(state, m);
                         }
                         continue;
                     } else if kb.prev_file.matches_strict(*key, *modifiers)
-                        && let Some(m) = state.search.prev_match().cloned()
+                        && let Some(m) = state.search.prev_match()
                     {
-                        crate::ui::search_panel::navigate_to_match(state, &m);
+                        crate::ui::search_panel::navigate_to_match(state, m);
                         continue;
                     }
 

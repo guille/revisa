@@ -1,4 +1,5 @@
 use crate::app::{AppState, RevealTarget};
+use crate::domain::search::MatchLocation;
 use eframe::egui;
 
 use super::common::{UI_FONT_RATIO, icon_chevron_down, icon_chevron_right, ns_label};
@@ -71,11 +72,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
         }
 
         // Match count.
-        let current = if state.search.has_matches() {
-            state.search.current_match + 1
-        } else {
-            0
-        };
+        let current = state.search.current_index().map_or(0, |i| i + 1);
         let total = state.search.total_matches();
         ns_label(
             ui,
@@ -104,7 +101,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
         );
         return;
     }
-    if state.search.cached_groups().is_empty() {
+    if !state.search.has_matches() {
         let all_files_loaded = state.files_computed >= state.file_pairs.len();
         let msg = if state.search.is_searching() || !all_files_loaded {
             "Searching\u{2026}"
@@ -120,30 +117,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
         return;
     }
 
-    let current_match_idx = state.search.current_match;
-    let has_matches = state.search.has_matches();
+    let current_match_idx = state.search.current_index();
     let scroll_to_current = state.search.scroll_to_current;
     // Consume the flag so we only scroll once.
     state.search.scroll_to_current = false;
 
-    // Now render without borrowing state.search immutably.
-    let mut clicked_match: Option<usize> = None; // index into all_matches
+    let mut clicked_match: Option<usize> = None; // global match index
 
-    // Pre-compute auto-expand: when navigating to a match, expand its collapsed group.
-    if scroll_to_current {
-        let groups_to_expand: Vec<usize> = state
-            .search
-            .cached_groups()
-            .iter()
-            .filter(|g| {
-                state.search.collapsed_groups.contains(&g.file_idx)
-                    && g.rows.iter().any(|r| r.match_idx == current_match_idx)
-            })
-            .map(|g| g.file_idx)
-            .collect();
-        for idx in groups_to_expand {
-            state.search.collapsed_groups.remove(&idx);
-        }
+    // When navigating to a match, expand its collapsed group.
+    if scroll_to_current && let Some(current) = state.search.current() {
+        state.search.collapsed_groups.remove(&current.file_index);
     }
 
     let nf = state.settings.behavior.use_nerdfont_icons;
@@ -154,8 +137,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
         .show(ui, |ui| {
             // Prevent content from expanding the sidebar panel width.
             ui.set_max_width(ui.available_width());
-            for group in state.search.cached_groups() {
-                let is_collapsed = state.search.collapsed_groups.contains(&group.file_idx);
+            for group in state.search.results().groups() {
+                let file_idx = group.file_index();
+                let is_collapsed = state.search.collapsed_groups.contains(&file_idx);
 
                 // File header — full-width clickable row.
                 let header_height = sidebar_font_size + 8.0;
@@ -174,7 +158,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
                         );
                     }
 
-                    let is_selected = group.file_idx == state.selected_file();
+                    let is_selected = file_idx == state.selected_file();
                     let file_color = if is_selected {
                         egui::Color32::WHITE
                     } else {
@@ -203,7 +187,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
 
                     // File name.
                     let name_galley = ui.painter().layout_no_wrap(
-                        group.rel_path.clone(),
+                        state.file_pairs[file_idx]
+                            .relative_path
+                            .to_string_lossy()
+                            .into_owned(),
                         egui::FontId::monospace(sidebar_font_size),
                         file_color,
                     );
@@ -217,7 +204,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
                     );
 
                     // Match count (right-aligned).
-                    let count_str = format!("{}", group.match_count);
+                    let count_str = group.len().to_string();
                     let count_galley = ui.painter().layout_no_wrap(
                         count_str,
                         egui::FontId::monospace(sidebar_font_size - 1.0),
@@ -234,31 +221,31 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
                 }
 
                 if header_response.clicked() {
-                    toggle_group = Some(group.file_idx);
-                    // Also navigate to first match if expanding or already expanded.
-                    if is_collapsed {
-                        // Will expand — navigate after toggle.
-                    } else if let Some(idx) = group.first_match_idx {
-                        clicked_match = Some(idx);
+                    toggle_group = Some(file_idx);
+                    // Clicking an expanded group's header also jumps to its first match.
+                    if !is_collapsed {
+                        clicked_match = Some(group.first_index());
                     }
                 }
 
                 // Preview lines (only when expanded).
                 if !is_collapsed {
-                    for row in &group.rows {
+                    for (match_idx, entry) in group.entries() {
                         let (rect, response) = ui.allocate_exact_size(
                             egui::vec2(ui.available_width(), row_height),
                             egui::Sense::click(),
                         );
 
-                        let is_current = has_matches && row.match_idx == current_match_idx;
+                        let is_current = current_match_idx == Some(match_idx);
 
                         // Scroll the current match into view when navigating.
                         if is_current && scroll_to_current {
                             ui.scroll_to_rect(rect, Some(egui::Align::Center));
                         }
 
-                        if ui.is_rect_visible(rect) {
+                        if ui.is_rect_visible(rect)
+                            && let Some(row) = entry.line()
+                        {
                             if is_current {
                                 ui.painter().rect_filled(rect, 0.0, SELECTED_BG);
                             } else if response.hovered() {
@@ -289,18 +276,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
                             let text_x = rect.min.x + 52.0;
                             let text_y = rect.center().y - sidebar_font_size / 2.0;
 
-                            let trimmed_start =
-                                row.line_text.len() - row.line_text.trim_start().len();
+                            let trimmed_start = row.text.len() - row.text.trim_start().len();
                             let display_byte_end = trimmed_start
                                 + byte_offset_of_nth_char(
-                                    &row.line_text[trimmed_start..],
+                                    &row.text[trimmed_start..],
                                     MAX_PREVIEW_CHARS,
                                 );
 
                             let match_start =
-                                row.byte_range.start.clamp(trimmed_start, display_byte_end);
-                            let match_end =
-                                row.byte_range.end.clamp(trimmed_start, display_byte_end);
+                                row.range.start.clamp(trimmed_start, display_byte_end);
+                            let match_end = row.range.end.clamp(trimmed_start, display_byte_end);
 
                             let default_format = egui::TextFormat {
                                 font_id: egui::FontId::monospace(sidebar_font_size - 1.0),
@@ -316,21 +301,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
                             let mut job = egui::text::LayoutJob::default();
                             if match_start > trimmed_start {
                                 job.append(
-                                    &row.line_text[trimmed_start..match_start],
+                                    &row.text[trimmed_start..match_start],
                                     0.0,
                                     default_format.clone(),
                                 );
                             }
                             if match_end > match_start {
                                 job.append(
-                                    &row.line_text[match_start..match_end],
+                                    &row.text[match_start..match_end],
                                     0.0,
                                     highlight_format,
                                 );
                             }
                             if match_end < display_byte_end {
                                 job.append(
-                                    &row.line_text[match_end..display_byte_end],
+                                    &row.text[match_end..display_byte_end],
                                     0.0,
                                     default_format,
                                 );
@@ -345,7 +330,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
                         }
 
                         if response.clicked() {
-                            clicked_match = Some(row.match_idx);
+                            clicked_match = Some(match_idx);
                         }
                     }
                 }
@@ -362,16 +347,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
     }
 
     // Process deferred click.
-    if let Some(match_idx) = clicked_match {
-        state.search.current_match = match_idx;
-        if let Some(m) = state.search.match_at(match_idx).cloned() {
-            navigate_to_match(state, &m);
-        }
+    if let Some(m) = clicked_match.and_then(|idx| state.search.select(idx)) {
+        navigate_to_match(state, m);
     }
 }
 
 /// Navigate to a search match: switch file if needed, unfold, scroll.
-pub fn navigate_to_match(state: &mut AppState, m: &crate::domain::search::SearchMatch) {
+pub fn navigate_to_match(state: &mut AppState, m: MatchLocation) {
     if m.file_index != state.selected_file() {
         state.select_file(m.file_index);
     }

@@ -6,7 +6,7 @@ use crate::domain::file_pair::FilePair;
 use crate::domain::file_tree::FileTree;
 use crate::domain::fold::DiffMode;
 use crate::domain::review_state::ReviewState;
-use crate::domain::search::SearchMatch;
+use crate::domain::search::SearchResults;
 use crate::highlight::Highlighter;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -74,7 +74,7 @@ enum BgMsg {
     /// A "Calculate anyway" diff, plus the stat phase 1 may have skipped.
     Forced(usize, FileDiffData, Option<DiffStat>),
     /// Whole-corpus search results for the query they were computed for.
-    Search(String, HashMap<usize, Vec<SearchMatch>>),
+    Search(String, SearchResults),
 }
 
 /// Runs one file's background work, turning a panic into `None` so one bad file
@@ -426,10 +426,9 @@ impl AppState {
             {
                 self.search_applies += 1;
             }
+            let tree = &self.tree;
             self.search
-                .apply_background_results(&query, file_results, self.selected_file);
-            self.search
-                .rebuild_display_cache(&self.diff_cache, &self.file_pairs);
+                .apply_background_results(&query, file_results, |f| tree.is_excluded(f));
         }
 
         // Newly arrived diffs are not covered by the current results.
@@ -463,7 +462,7 @@ impl AppState {
     /// in flight this arms the pending deadline instead, and the collect step in
     /// `poll_background` picks it up as soon as the in-flight one lands.
     pub fn dispatch_background_search(&mut self) {
-        use crate::domain::search::{SearchableFileData, compute_file_matches};
+        use crate::domain::search::{FileMatches, SearchableFileData};
 
         if self.search.searching {
             self.search.pending_dispatch_at = Some(std::time::Instant::now());
@@ -489,14 +488,11 @@ impl AppState {
         let bg = self.bg_tx.clone();
 
         rayon::spawn(move || {
-            let results: HashMap<usize, Vec<SearchMatch>> = file_data
-                .par_iter()
-                .map(|(idx, data)| {
-                    let matches = recover(|| compute_file_matches(*idx, data, &query));
-                    (*idx, matches.unwrap_or_default())
-                })
+            let files = file_data
+                .into_par_iter()
+                .filter_map(|(idx, data)| recover(|| FileMatches::search(idx, data, &query)))
                 .collect();
-            bg.send(BgMsg::Search(query, results));
+            bg.send(BgMsg::Search(query, SearchResults::new(files)));
         });
     }
 
@@ -676,7 +672,6 @@ impl AppState {
             self.scroll.y = scroll_y;
             self.scroll.vy = 0.0;
             self.scroll.x = scroll_x;
-            self.search.rebuild_render_map(idx);
         }
     }
 
@@ -858,6 +853,7 @@ impl AppState {
         for i in self.tree.exclude(under_dir.map(|(i, _)| i)) {
             self.diff_cache.remove(&i);
         }
+        self.search.forget_files(|f| self.tree.is_excluded(f));
         // If currently selected file is now excluded, select next visible.
         if self.is_file_excluded(self.selected_file) {
             self.select_next_file();
@@ -1033,25 +1029,26 @@ mod tests {
     }
 
     #[test]
-    fn switching_file_shows_its_search_matches() {
-        use crate::domain::search::{MatchSide, SearchMatch};
-        let mut s = make_state(&["a.rs", "b.rs"]);
-        let at = |file_index, data_row| SearchMatch {
-            file_index,
-            data_row,
-            side: MatchSide::Right,
-            byte_range: 0..1,
-        };
+    fn exclude_dir_forgets_search_matches() {
+        let mut s = make_state(&["src/a.rs", "b.rs"]);
         s.search.query = "x".into();
-        s.search.apply_background_results(
-            "x",
-            [(0, vec![at(0, 7)]), (1, vec![at(1, 3)])].into(),
-            0,
-        );
+        s.search
+            .apply_background_results("x", search_results(&[0, 1]), |_| false);
+        s.exclude_dir(Path::new("src"));
+        assert_eq!(s.search.total_matches(), 1);
+        assert_eq!(s.search.current().map(|m| m.file_index), Some(1));
+    }
 
-        s.show_file_at(1, 0.0, 0.0);
-        assert!(s.search.render_map().contains_key(&3));
-        assert!(!s.search.render_map().contains_key(&7));
+    #[test]
+    fn search_landing_after_an_exclusion_skips_excluded_files() {
+        let mut s = make_state(&["src/a.rs", "b.rs"]);
+        s.search.query = "x".into();
+        s.exclude_dir(Path::new("src"));
+        s.bg_tx
+            .send(BgMsg::Search("x".into(), search_results(&[0, 1])));
+        s.poll_background();
+        assert_eq!(s.search.total_matches(), 1);
+        assert_eq!(s.search.current().map(|m| m.file_index), Some(1));
     }
 
     #[test]
@@ -1514,13 +1511,18 @@ mod tests {
         }
     }
 
-    fn search_hit(file_index: usize) -> SearchMatch {
-        SearchMatch {
-            file_index,
-            data_row: 0,
-            side: crate::domain::search::MatchSide::Right,
-            byte_range: 0..1,
-        }
+    /// Results for "x" with one match in each of `files`.
+    fn search_results(files: &[usize]) -> SearchResults {
+        use crate::domain::search::{FileMatches, SearchableFileData};
+        let mut data = make_diff_data(vec![AlignedRow::RightOnly { right_line: 0 }]);
+        data.new_lines = Arc::new(LineIndex::new("x".into()));
+        let snapshot = SearchableFileData::from_diff_data(&data);
+        SearchResults::new(
+            files
+                .iter()
+                .map(|&f| FileMatches::search(f, snapshot.clone(), "x"))
+                .collect(),
+        )
     }
 
     #[test]
@@ -1555,23 +1557,17 @@ mod tests {
     #[test]
     fn poll_search_applies_matching_query_and_drops_stale_one() {
         let mut s = make_state(&["a.rs"]);
-        // The fake hit points at no real row, so keep the display cache from reading it.
-        s.diff_cache.clear();
         s.search.query = "x".into();
         s.search.searching = true;
-        s.bg_tx.send(BgMsg::Search(
-            "old".into(),
-            HashMap::from([(0, vec![search_hit(0)])]),
-        ));
+        s.bg_tx
+            .send(BgMsg::Search("old".into(), search_results(&[0])));
         s.poll_background();
         assert!(!s.search.searching);
         assert_eq!(s.search.total_matches(), 0);
 
         s.search.searching = true;
-        s.bg_tx.send(BgMsg::Search(
-            "x".into(),
-            HashMap::from([(0, vec![search_hit(0)])]),
-        ));
+        s.bg_tx
+            .send(BgMsg::Search("x".into(), search_results(&[0])));
         s.poll_background();
         assert!(!s.search.searching);
         assert_eq!(s.search.total_matches(), 1);

@@ -20,7 +20,7 @@ mise run bench -- --left DIR --right DIR  # external corpus (no rename scoring)
 | `highlight-pair` | The app's highlight path: both sides of a pair, parsing the common leading run once. Compare against `highlight` for what prefix sharing buys. `parsed_lines` = lines syntect sees today; `floor_lines` = lines it would see if every equal run were parsed once (states assumed to re-converge with the text); `rejoin_lines` = the gap; `equal_runs` = join points a re-sync would pay for. Broken out per edit shape. |
 | `compose` | Full `FileDiffData` construction: diff + highlight + inline diff + styled spans (the cost of opening one file). `styled_mb` = resident span memory. |
 | `search-snapshot` | The per-dispatch `SearchableFileData` corpus snapshot. |
-| `search[q]` | `compute_file_matches` over all files per query. |
+| `search[q]` | Searching all files per query and grouping the results, as the background worker does. `result_mb` = resident match memory. |
 | `fold` | `FoldState` construction + unified prefix-sum, ×8 reps. |
 | `fuzzy[q]` | Quick-picker matching over all paths, ×64 reps. |
 

@@ -5,6 +5,7 @@ use crate::app::AppState;
 use crate::domain::file_diff::{FileDiffData, Placeholder};
 use crate::domain::fold::{DiffMode, FoldControls, FoldState, Segment, UnifiedSubRow};
 use crate::domain::hunk::AlignedRow;
+use crate::domain::search::Highlights;
 use crate::domain::settings::Settings;
 use crate::highlight::{PackedSpan, SpanStyle, StyledRows};
 use crate::ui::common::{
@@ -322,8 +323,7 @@ fn show_inner(
             let scroll_end = (scroll_start + visible_lines).min(total_rows);
 
             // Render diff content (mode-dependent).
-            let search_render_map = state.search.render_map();
-            let current_search_match = state.search.current().cloned();
+            let search = state.search.highlights_for(selected, diff_data);
             let search_colors = (
                 state.settings.colors.bg_search_match.to_egui(),
                 state.settings.colors.bg_search_match_current.to_egui(),
@@ -342,8 +342,7 @@ fn show_inner(
                             scroll_x,
                             scroll_y_offset,
                             vctx: &vctx,
-                            search_render_map,
-                            current_search_match: current_search_match.clone(),
+                            search,
                             search_colors,
                             galleys: &state.galley_cache,
                             file_idx: selected,
@@ -362,8 +361,7 @@ fn show_inner(
                         scroll_x,
                         scroll_y_offset,
                         vctx: &vctx,
-                        search_render_map,
-                        current_search_match,
+                        search,
                         search_colors,
                         galleys: &state.galley_cache,
                         file_idx: selected,
@@ -624,11 +622,8 @@ struct ContentRenderParams<'a> {
     pub(super) scroll_x: f32,
     pub(super) scroll_y_offset: f32,
     pub(super) vctx: &'a DiffViewCtx,
-    /// Search matches for the current file, keyed by data_row.
-    pub(super) search_render_map:
-        &'a std::collections::HashMap<usize, Vec<crate::domain::search::SearchMatch>>,
-    /// Currently focused search match (for highlight differentiation).
-    pub(super) current_search_match: Option<crate::domain::search::SearchMatch>,
+    /// Search matches to paint on this file.
+    pub(super) search: Highlights<'a>,
     /// Search highlight colors: (other_match, current_match).
     pub(super) search_colors: (egui::Color32, egui::Color32),
     /// Cross-frame galley cache.
@@ -750,8 +745,7 @@ fn render_diff_content(
         scroll_x,
         scroll_y_offset,
         vctx,
-        search_render_map,
-        current_search_match,
+        search,
         search_colors,
         galleys,
         file_idx,
@@ -842,9 +836,7 @@ fn render_diff_content(
                     );
 
                     // Left panel.
-                    let row_matches = search_render_map
-                        .get(&data_idx)
-                        .map_or(&[][..], |v| v.as_slice());
+                    let row_matches = search.row(data_idx);
                     let lw = render_data_row(
                         &RowRenderCtx {
                             painter: &left_painter,
@@ -863,7 +855,6 @@ fn render_diff_content(
                         PanelSide::Left,
                         panel_width,
                         row_matches,
-                        current_search_match.as_ref(),
                         *search_colors,
                     );
                     // Right panel.
@@ -885,7 +876,6 @@ fn render_diff_content(
                         PanelSide::Right,
                         panel_width,
                         row_matches,
-                        current_search_match.as_ref(),
                         *search_colors,
                     );
                     max_galley_width = max_galley_width.max(lw).max(rw);
@@ -921,8 +911,7 @@ fn render_diff_content_unified(
         scroll_x,
         scroll_y_offset,
         vctx,
-        search_render_map,
-        current_search_match,
+        search,
         search_colors,
         galleys,
         file_idx,
@@ -1004,9 +993,7 @@ fn render_diff_content_unified(
 
                     if row_h == 2 {
                         // Modified Both: render old sub-row then new sub-row.
-                        let row_matches = search_render_map
-                            .get(&data_idx)
-                            .map_or(&[][..], |v| v.as_slice());
+                        let row_matches = search.row(data_idx);
                         for sub_idx in 0..2usize {
                             let sub_view = row_view_start + sub_idx;
                             if sub_view < scroll_start || sub_view >= scroll_end {
@@ -1035,7 +1022,6 @@ fn render_diff_content_unified(
                                 sub,
                                 full_width,
                                 row_matches,
-                                current_search_match.as_ref(),
                                 *search_colors,
                             );
                             max_galley_width = max_galley_width.max(w);
@@ -1049,9 +1035,7 @@ fn render_diff_content_unified(
                             AlignedRow::RightOnly { .. } => UnifiedSubRow::New,
                             AlignedRow::Both { .. } => UnifiedSubRow::Single,
                         };
-                        let row_matches = search_render_map
-                            .get(&data_idx)
-                            .map_or(&[][..], |v| v.as_slice());
+                        let row_matches = search.row(data_idx);
                         let w = render_unified_data_row(
                             &RowRenderCtx {
                                 painter: &full_painter,
@@ -1069,7 +1053,6 @@ fn render_diff_content_unified(
                             sub,
                             full_width,
                             row_matches,
-                            current_search_match.as_ref(),
                             *search_colors,
                         );
                         max_galley_width = max_galley_width.max(w);
@@ -1165,8 +1148,7 @@ fn render_unified_data_row(
     data_idx: usize,
     sub: UnifiedSubRow,
     full_width: f32,
-    search_matches: &[crate::domain::search::SearchMatch],
-    current_search: Option<&crate::domain::search::SearchMatch>,
+    search_matches: Highlights,
     search_colors: (egui::Color32, egui::Color32),
 ) -> f32 {
     let RowRenderCtx {
@@ -1325,7 +1307,6 @@ fn render_unified_data_row(
             line_text,
             match_side,
             search_matches,
-            current_search,
             search_colors,
         );
 
@@ -1343,8 +1324,7 @@ fn render_data_row(
     styled_rows: &StyledRows,
     side: PanelSide,
     panel_width: f32,
-    search_matches: &[crate::domain::search::SearchMatch],
-    current_search: Option<&crate::domain::search::SearchMatch>,
+    search_matches: Highlights,
     search_colors: (egui::Color32, egui::Color32),
 ) -> f32 {
     let RowRenderCtx {
@@ -1487,7 +1467,6 @@ fn render_data_row(
             line_text,
             match_side,
             search_matches,
-            current_search,
             search_colors,
         );
         width
@@ -1504,22 +1483,19 @@ fn paint_search_highlights(
     line_height: f32,
     line_text: &str,
     match_side: crate::domain::search::MatchSide,
-    search_matches: &[crate::domain::search::SearchMatch],
-    current_search: Option<&crate::domain::search::SearchMatch>,
+    search_matches: Highlights,
     search_colors: (egui::Color32, egui::Color32),
 ) {
-    for sm in search_matches {
+    for (sm, is_current) in search_matches.iter() {
         if sm.side != match_side {
             continue;
         }
         let start_char =
-            crate::domain::search::byte_offset_to_char_offset(line_text, sm.byte_range.start);
-        let end_char =
-            crate::domain::search::byte_offset_to_char_offset(line_text, sm.byte_range.end);
+            crate::domain::search::byte_offset_to_char_offset(line_text, sm.range.start);
+        let end_char = crate::domain::search::byte_offset_to_char_offset(line_text, sm.range.end);
         let start_rect =
             galley.pos_from_cursor(egui::epaint::text::cursor::CCursor::new(start_char));
         let end_rect = galley.pos_from_cursor(egui::epaint::text::cursor::CCursor::new(end_char));
-        let is_current = current_search.is_some_and(|c| c == sm);
         let bg = if is_current {
             search_colors.1
         } else {
