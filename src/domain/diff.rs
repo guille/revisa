@@ -69,18 +69,55 @@ pub fn diff_lines(old: &str, new: &str) -> LineDiff {
     LineDiff { ops }
 }
 
-/// Lines both sides share before the first change.
-///
-/// Syntax highlighting is sequential — a line's spans depend on the parse
-/// state the previous line left behind — so this leading run is the only part
-/// of a pair that can be parsed once for both sides instead of once per side.
-pub fn leading_equal_lines(ops: &[DiffOp]) -> usize {
-    match ops.first() {
-        Some(DiffOp::Equal {
-            old_range,
-            new_range,
-        }) if old_range.start == 0 && new_range.start == 0 => old_range.len(),
-        _ => 0,
+/// A stretch of lines one op covers on each side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub old: Range<usize>,
+    pub new: Range<usize>,
+    /// Whether the op pairs the two ranges up line for line as equal.
+    pub equal: bool,
+}
+
+/// How the lines of two sides line up: runs that account for every line of
+/// both, in order.
+pub struct Alignment(Vec<Run>);
+
+impl Alignment {
+    /// `None` unless the ranges of `ops` tile `0..old_lines` and
+    /// `0..new_lines` in order and its equal runs are as long on both sides.
+    pub fn new(ops: &[DiffOp], old_lines: usize, new_lines: usize) -> Option<Self> {
+        let (mut old_at, mut new_at) = (0, 0);
+        let mut runs = Vec::with_capacity(ops.len());
+        for op in ops {
+            let (old, new) = match op {
+                DiffOp::Equal {
+                    old_range,
+                    new_range,
+                }
+                | DiffOp::Replace {
+                    old_range,
+                    new_range,
+                } => (old_range.clone(), new_range.clone()),
+                DiffOp::Delete { old_range } => (old_range.clone(), new_at..new_at),
+                DiffOp::Insert { new_range } => (old_at..old_at, new_range.clone()),
+            };
+            let equal = matches!(op, DiffOp::Equal { .. });
+            if old.start != old_at
+                || new.start != new_at
+                || old.end < old_at
+                || new.end < new_at
+                || (equal && old.len() != new.len())
+            {
+                return None;
+            }
+            (old_at, new_at) = (old.end, new.end);
+            runs.push(Run { old, new, equal });
+        }
+        (old_at == old_lines && new_at == new_lines).then_some(Self(runs))
+    }
+
+    pub fn runs(&self) -> &[Run] {
+        &self.0
     }
 }
 
@@ -212,6 +249,68 @@ fn tokenize(s: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_alignment() {
+        let equal = |old: Range<usize>, new: Range<usize>| DiffOp::Equal {
+            old_range: old,
+            new_range: new,
+        };
+        let replace = |old: Range<usize>, new: Range<usize>| DiffOp::Replace {
+            old_range: old,
+            new_range: new,
+        };
+        let delete = |old_range| DiffOp::Delete { old_range };
+        let insert = |new_range| DiffOp::Insert { new_range };
+
+        let covers = |ops: &[DiffOp], old_lines, new_lines| {
+            Alignment::new(ops, old_lines, new_lines).is_some()
+        };
+
+        // Every op kind, tiling both sides.
+        let ops = [
+            equal(0..2, 0..2),
+            delete(2..3),
+            equal(3..4, 2..3),
+            insert(3..5),
+            replace(4..6, 5..6),
+        ];
+        let run = |old, new, equal| Run { old, new, equal };
+        assert_eq!(
+            Alignment::new(&ops, 6, 6).expect("the ops cover").runs(),
+            [
+                run(0..2, 0..2, true),
+                run(2..3, 2..2, false),
+                run(3..4, 2..3, true),
+                run(4..4, 3..5, false),
+                run(4..6, 5..6, false),
+            ]
+        );
+        // Lines the ops stop short of, or run past.
+        assert!(!covers(&ops, 7, 6));
+        assert!(!covers(&ops, 6, 7));
+        assert!(!covers(&ops, 5, 6));
+
+        assert!(covers(&[], 0, 0));
+        assert!(!covers(&[], 1, 0));
+        assert!(!covers(&[], 0, 1));
+        assert!(covers(&[insert(0..3)], 0, 3));
+        assert!(covers(&[delete(0..3)], 3, 0));
+
+        // A gap, an overlap and a late start, on either side.
+        assert!(!covers(&[equal(0..1, 0..1), delete(2..3)], 3, 1));
+        assert!(!covers(&[equal(0..2, 0..2), delete(1..3)], 3, 2));
+        assert!(!covers(&[equal(1..2, 1..2)], 2, 2));
+        assert!(!covers(&[equal(0..1, 0..1), insert(2..3)], 1, 3));
+        assert!(!covers(&[insert(0..2), insert(1..3)], 0, 3));
+        // An equal run must pair its lines one to one.
+        assert!(!covers(&[equal(0..2, 0..1)], 2, 1));
+        // Out of order.
+        assert!(!covers(&[delete(1..2), equal(0..1, 0..1)], 2, 1));
+        // An inverted range cannot stand in for a shorter side.
+        let inverted = Range { start: 3, end: 1 };
+        assert!(!covers(&[delete(0..3), delete(inverted)], 1, 0));
+    }
 
     #[test]
     fn test_identical_texts() {

@@ -1,3 +1,4 @@
+use crate::domain::diff::{Alignment, DiffOp};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
@@ -151,6 +152,15 @@ pub struct HighlightedFile {
     pub lines: Vec<Vec<SyntaxSpan>>,
 }
 
+/// Both sides of a diff, highlighted together.
+pub struct HighlightedPair {
+    pub old: HighlightedFile,
+    pub new: HighlightedFile,
+    /// Lines handed to the parser; a line the sides shared counts once.
+    #[cfg_attr(not(any(test, feature = "dev-tools")), expect(dead_code))]
+    pub lines_parsed: usize,
+}
+
 /// A single syntax-highlighted span within a line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SyntaxSpan {
@@ -184,11 +194,12 @@ struct Pending<'a> {
 struct Cursor<'a> {
     parse: Option<ParseState>,
     colour: Colour,
-    lines_parsed: usize,
+    /// The parser's count of lines seen, which corrections name rows by.
+    line: usize,
     pending: Vec<Pending<'a>>,
 }
 
-impl Cursor<'_> {
+impl<'a> Cursor<'a> {
     fn new(syntax: &SyntaxReference, styler: &Styler) -> Self {
         Self {
             parse: Some(ParseState::new(syntax)),
@@ -196,8 +207,62 @@ impl Cursor<'_> {
                 path: ScopeStack::new(),
                 styles: vec![(0, styler.theme.get_default())],
             },
-            lines_parsed: 0,
+            line: 0,
             pending: Vec::new(),
+        }
+    }
+
+    /// Parse `text` as the next row and colour into `out` whatever is due.
+    /// Call [`Self::flush`] after the last row.
+    fn step(&mut self, pass: &mut Pass, text: &'a str, out: &mut Vec<Vec<SyntaxSpan>>) {
+        self.parse_row(pass, text);
+        if self.flush_due() {
+            self.flush(&mut pass.styler, out);
+        }
+    }
+
+    /// Parse `text` as the next row, leaving it pending.
+    fn parse_row(&mut self, pass: &mut Pass, text: &'a str) {
+        let mut row = Pending {
+            text,
+            line: None,
+            ops: None,
+        };
+        // Very long lines (minified content) render with the default
+        // style: regex cost grows with line length — pathologically so
+        // under fancy-regex — and highlighting adds nothing there.
+        // The parse state carries over the skipped line unchanged.
+        if let Some(state) = &mut self.parse
+            && text.len() <= MAX_HIGHLIGHT_LINE_BYTES
+        {
+            // syntect expects the line with its newline for state tracking.
+            pass.buf.clear();
+            pass.buf.push_str(text);
+            pass.buf.push('\n');
+            pass.lines_parsed += 1;
+            self.line += 1;
+            if let Ok(parsed) = state.parse_line(&pass.buf, pass.syntaxes) {
+                // Later entries may re-cover earlier ones; the last one wins.
+                for (line, ops) in parsed.replayed {
+                    match self.pending.iter_mut().rev().find(|p| p.line == Some(line)) {
+                        Some(p) => p.ops = Some(ops),
+                        None => debug_assert!(false, "correction for unknown line {line}"),
+                    }
+                }
+                row.line = Some(self.line);
+                row.ops = Some(parsed.ops);
+            } else {
+                self.parse = None;
+            }
+        }
+        self.pending.push(row);
+    }
+
+    /// Whether the pending rows are final and enough to colour.
+    fn flush_due(&self) -> bool {
+        match &self.parse {
+            None => true,
+            Some(state) => !state.is_speculative() && self.pending.len() >= COLOUR_BATCH,
         }
     }
 
@@ -209,6 +274,150 @@ impl Cursor<'_> {
                 None => Vec::new(),
             });
         }
+    }
+}
+
+/// What the cursors of one highlight call share.
+struct Pass<'h> {
+    syntaxes: &'h SyntaxSet,
+    styler: Styler<'h>,
+    buf: String,
+    lines_parsed: usize,
+}
+
+impl Pass<'_> {
+    /// Highlight `lines` on their own, from a fresh state.
+    fn file(&mut self, syntax: &SyntaxReference, lines: &[&str]) -> HighlightedFile {
+        let mut cursor = Cursor::new(syntax, &self.styler);
+        let mut out = Vec::with_capacity(lines.len());
+        for &text in lines {
+            cursor.step(self, text, &mut out);
+        }
+        cursor.flush(&mut self.styler, &mut out);
+        HighlightedFile { lines: out }
+    }
+
+    /// Highlight two sides of one syntax, sharing the parse of lines that
+    /// line up. `alignment` is of these lines.
+    fn pair(
+        &mut self,
+        syntax: &SyntaxReference,
+        old_lines: &[&str],
+        new_lines: &[&str],
+        alignment: &Alignment,
+    ) -> (HighlightedFile, HighlightedFile) {
+        let mut pair = Pair {
+            old: Cursor::new(syntax, &self.styler),
+            new: None,
+            old_out: Vec::with_capacity(old_lines.len()),
+            new_out: Vec::with_capacity(new_lines.len()),
+        };
+        for run in alignment.runs() {
+            let old_run = &old_lines[run.old.clone()];
+            let new_run = &new_lines[run.new.clone()];
+            if run.equal {
+                for (&old, &new) in old_run.iter().zip(new_run) {
+                    // Ops are a hint: share only lines whose text matches.
+                    if old == new {
+                        pair.shared_row(self, old);
+                    } else {
+                        pair.old_row(self, old);
+                        pair.new_row(self, new);
+                    }
+                }
+            } else {
+                for &text in old_run {
+                    pair.old_row(self, text);
+                }
+                for &text in new_run {
+                    pair.new_row(self, text);
+                }
+            }
+        }
+        pair.finish(&mut self.styler)
+    }
+}
+
+/// The two sides of a diff being highlighted in step. `old` serves both sides
+/// until they differ; from there `new` has its own cursor, until the two would
+/// highlight everything that follows alike.
+struct Pair<'a> {
+    old: Cursor<'a>,
+    /// Starts as a copy of `old`, pending rows included: a branch open where
+    /// the sides part can resolve differently on each.
+    new: Option<Cursor<'a>>,
+    // While `new` is `None`, both lack exactly the rows pending in `old`.
+    old_out: Vec<Vec<SyntaxSpan>>,
+    new_out: Vec<Vec<SyntaxSpan>>,
+}
+
+impl<'a> Pair<'a> {
+    /// The next row of both sides, which read the same.
+    fn shared_row(&mut self, pass: &mut Pass, text: &'a str) {
+        self.rejoin(&mut pass.styler);
+        if let Some(new) = &mut self.new {
+            self.old.step(pass, text, &mut self.old_out);
+            new.step(pass, text, &mut self.new_out);
+        } else {
+            self.old.parse_row(pass, text);
+            if self.old.flush_due() {
+                self.flush_shared(&mut pass.styler);
+            }
+        }
+    }
+
+    /// The next row of the old side only.
+    fn old_row(&mut self, pass: &mut Pass, text: &'a str) {
+        self.new.get_or_insert_with(|| self.old.clone());
+        self.old.step(pass, text, &mut self.old_out);
+    }
+
+    /// The next row of the new side only.
+    fn new_row(&mut self, pass: &mut Pass, text: &'a str) {
+        let new = self.new.get_or_insert_with(|| self.old.clone());
+        new.step(pass, text, &mut self.new_out);
+    }
+
+    /// Drop the new side's cursor once it has nothing left that `old` lacks.
+    fn rejoin(&mut self, styler: &mut Styler) {
+        let Some(new) = &mut self.new else { return };
+        let (Some(old_parse), Some(new_parse)) = (&self.old.parse, &new.parse) else {
+            return;
+        };
+        // Tested first: it is false while the sides differ, sparing them the
+        // flush, and true only when every pending row is final.
+        if !old_parse.is_equivalent_to(new_parse) {
+            return;
+        }
+        self.old.flush(styler, &mut self.old_out);
+        new.flush(styler, &mut self.new_out);
+        if self.old.colour == new.colour {
+            self.new = None;
+        }
+    }
+
+    fn flush_shared(&mut self, styler: &mut Styler) {
+        let from = self.old_out.len();
+        self.old.flush(styler, &mut self.old_out);
+        self.new_out.extend_from_slice(&self.old_out[from..]);
+    }
+
+    fn finish(mut self, styler: &mut Styler) -> (HighlightedFile, HighlightedFile) {
+        match &mut self.new {
+            Some(new) => {
+                self.old.flush(styler, &mut self.old_out);
+                new.flush(styler, &mut self.new_out);
+            }
+            None => self.flush_shared(styler),
+        }
+        (
+            HighlightedFile {
+                lines: self.old_out,
+            },
+            HighlightedFile {
+                lines: self.new_out,
+            },
+        )
     }
 }
 
@@ -230,7 +439,7 @@ impl<'t> Styler<'t> {
 
 /// The scope stack between rows, with each depth's memo id and style. Mirrors
 /// syntect's `HighlightState`.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Colour {
     path: ScopeStack,
     styles: Vec<(u32, SyntectStyle)>,
@@ -338,156 +547,56 @@ impl Highlighter {
     /// unshared-state reference it is checked against.
     #[cfg(any(test, feature = "dev-tools"))]
     pub fn highlight_file(&self, content: &str, filename: &str) -> HighlightedFile {
-        let mut styler = Styler::new(&self.theme);
-        self.highlight_with(&mut styler, self.detect_syntax(filename, content), content)
+        let lines: Vec<&str> = content.lines().collect();
+        self.pass()
+            .file(self.detect_syntax(filename, content), &lines)
     }
 
-    /// Highlight both sides of a diff, parsing their common leading lines once.
+    /// Highlight both sides of a diff, parsing once the lines they share.
     ///
     /// A line's spans depend on the parse state the previous line left behind,
-    /// so only a run starting at line 0 can be shared: after at most
-    /// `shared_prefix` equal lines the state is cloned and each side continues
-    /// independently. Reuse also needs both names to resolve to the same
-    /// syntax, which a rename can break.
+    /// so an equal line is shared only while both sides are in the same state:
+    /// up to the first change, and again from wherever the states meet after a
+    /// change. `ops` say which lines pair up. Sharing needs them to cover both
+    /// sides line for line and both names to resolve to the same syntax, which
+    /// a rename can break.
     pub fn highlight_pair(
         &self,
         old_content: &str,
         new_content: &str,
         old_filename: &str,
         new_filename: &str,
-        shared_prefix: usize,
-    ) -> (HighlightedFile, HighlightedFile) {
+        ops: &[DiffOp],
+    ) -> HighlightedPair {
         let old_syntax = self.detect_syntax(old_filename, old_content);
         let new_syntax = self.detect_syntax(new_filename, new_content);
-
-        let mut styler = Styler::new(&self.theme);
-        if shared_prefix == 0 || !std::ptr::eq(old_syntax, new_syntax) {
-            return (
-                self.highlight_with(&mut styler, old_syntax, old_content),
-                self.highlight_with(&mut styler, new_syntax, new_content),
-            );
-        }
-
         let old_lines: Vec<&str> = old_content.lines().collect();
         let new_lines: Vec<&str> = new_content.lines().collect();
-        // The diff's line indexing can disagree with `str::lines` (a lone `\r`),
-        // so share only the lines that really are equal.
-        let split = old_lines
-            .iter()
-            .zip(&new_lines)
-            .take(shared_prefix)
-            .take_while(|(a, b)| a == b)
-            .count();
-        let mut buf = String::with_capacity(256);
-        let mut old_cursor = Cursor::new(old_syntax, &styler);
-        let mut old_out = Vec::with_capacity(old_lines.len());
-        self.parse_into(
-            &mut styler,
-            &mut old_cursor,
-            &old_lines[..split],
-            &mut buf,
-            &mut old_out,
-        );
+        let mut pass = self.pass();
 
-        // A branch open at the split can resolve differently on each side and
-        // correct the pending prefix rows on one side only.
-        let mut new_cursor = old_cursor.clone();
-        let mut new_out = old_out.clone();
-        self.parse_into(
-            &mut styler,
-            &mut old_cursor,
-            &old_lines[split..],
-            &mut buf,
-            &mut old_out,
-        );
-        self.parse_into(
-            &mut styler,
-            &mut new_cursor,
-            &new_lines[split..],
-            &mut buf,
-            &mut new_out,
-        );
-        old_cursor.flush(&mut styler, &mut old_out);
-        new_cursor.flush(&mut styler, &mut new_out);
-
-        (
-            HighlightedFile { lines: old_out },
-            HighlightedFile { lines: new_out },
-        )
+        // The diff's line indexing can disagree with `str::lines` (a lone `\r`).
+        let alignment = Alignment::new(ops, old_lines.len(), new_lines.len())
+            .filter(|_| std::ptr::eq(old_syntax, new_syntax));
+        let (old, new) = match &alignment {
+            Some(alignment) => pass.pair(old_syntax, &old_lines, &new_lines, alignment),
+            None => (
+                pass.file(old_syntax, &old_lines),
+                pass.file(new_syntax, &new_lines),
+            ),
+        };
+        HighlightedPair {
+            old,
+            new,
+            lines_parsed: pass.lines_parsed,
+        }
     }
 
-    fn highlight_with(
-        &self,
-        styler: &mut Styler,
-        syntax: &SyntaxReference,
-        content: &str,
-    ) -> HighlightedFile {
-        let lines: Vec<&str> = content.lines().collect();
-        let mut cursor = Cursor::new(syntax, styler);
-        let mut buf = String::with_capacity(256);
-        let mut out = Vec::with_capacity(lines.len());
-        self.parse_into(styler, &mut cursor, &lines, &mut buf, &mut out);
-        cursor.flush(styler, &mut out);
-        HighlightedFile { lines: out }
-    }
-
-    /// Parse `lines` as the rows following `out`, appending each row's spans
-    /// once no `fail` can rewrite it. Call [`Cursor::flush`] after the last line.
-    fn parse_into<'a>(
-        &self,
-        styler: &mut Styler,
-        cursor: &mut Cursor<'a>,
-        lines: &[&'a str],
-        buf: &mut String,
-        out: &mut Vec<Vec<SyntaxSpan>>,
-    ) {
-        for &text in lines {
-            let Some(state) = cursor.parse.as_mut() else {
-                out.push(Vec::new());
-                continue;
-            };
-            let mut row = Pending {
-                text,
-                line: None,
-                ops: None,
-            };
-            // Very long lines (minified content) render with the default
-            // style: regex cost grows with line length — pathologically so
-            // under fancy-regex — and highlighting adds nothing there.
-            // The parse state carries over the skipped line unchanged.
-            if text.len() <= MAX_HIGHLIGHT_LINE_BYTES {
-                // syntect expects the line with its newline for state tracking.
-                buf.clear();
-                buf.push_str(text);
-                buf.push('\n');
-                cursor.lines_parsed += 1;
-                if let Ok(parsed) = state.parse_line(buf, &self.syntax_set) {
-                    // Later entries may re-cover earlier ones; the last one wins.
-                    for (line, ops) in parsed.replayed {
-                        match cursor
-                            .pending
-                            .iter_mut()
-                            .rev()
-                            .find(|p| p.line == Some(line))
-                        {
-                            Some(p) => p.ops = Some(ops),
-                            None => debug_assert!(false, "correction for unknown line {line}"),
-                        }
-                    }
-                    row.line = Some(cursor.lines_parsed);
-                    row.ops = Some(parsed.ops);
-                } else {
-                    cursor.parse = None;
-                }
-            }
-            cursor.pending.push(row);
-            let flush_now = match &cursor.parse {
-                None => true,
-                Some(state) => !state.is_speculative() && cursor.pending.len() >= COLOUR_BATCH,
-            };
-            if flush_now {
-                cursor.flush(styler, out);
-            }
+    fn pass(&self) -> Pass<'_> {
+        Pass {
+            syntaxes: &self.syntax_set,
+            styler: Styler::new(&self.theme),
+            buf: String::with_capacity(256),
+            lines_parsed: 0,
         }
     }
 
@@ -683,16 +792,38 @@ mod tests {
         assert_eq!(result[0].bg, [0, 0, 0, 0]); // transparent
     }
 
-    /// Sharing the parse of the common prefix must not change what either
-    /// side produces. The fork point comes from the line diff, so anything
-    /// that makes `str::lines` and the diff's line indexing disagree — CRLF,
-    /// a missing final newline, a bare trailing `\r` — lands the fork on the
-    /// wrong line and corrupts every line after it.
+    /// `highlight_pair` against each side highlighted on its own. Returns
+    /// the lines it parsed.
+    fn assert_pair_matches_independent(
+        h: &Highlighter,
+        (old, old_name): (&str, &str),
+        (new, new_name): (&str, &str),
+        ops: &[DiffOp],
+    ) -> usize {
+        let got = h.highlight_pair(old, new, old_name, new_name, ops);
+        let want_old = h.highlight_file(old, old_name);
+        let want_new = h.highlight_file(new, new_name);
+        assert_eq!(
+            got.old.lines, want_old.lines,
+            "old side differs for {old:?} -> {new:?}"
+        );
+        assert_eq!(
+            got.new.lines, want_new.lines,
+            "new side differs for {old:?} -> {new:?}"
+        );
+        got.lines_parsed
+    }
+
+    /// Sharing a parse must not change what either side produces. Which lines
+    /// pair up comes from the line diff, so anything that makes `str::lines`
+    /// and the diff's line indexing disagree — CRLF, a missing final newline,
+    /// a lone `\r` — must not shift a shared line onto the wrong row.
     #[test]
     fn test_highlight_pair_matches_independent_highlighting() {
-        use crate::domain::diff::{diff_lines, leading_equal_lines};
+        use crate::domain::diff::diff_lines;
 
         let long = "x".repeat(MAX_HIGHLIGHT_LINE_BYTES + 10);
+        let filler = "let x = 1;\n".repeat(100);
         let cases: &[(&str, &str, &str, &str)] = &[
             // Shared prefix, then a divergence.
             (
@@ -703,10 +834,18 @@ mod tests {
             ),
             // Pure append: the whole old side is prefix.
             ("fn a() {}\n", "fn a() {}\nfn b() {}\n", "x.rs", "x.rs"),
-            // Edit on line 0: no prefix at all.
+            // A change on line 0: the sides part before either parsed a line.
             (
                 "fn a() {}\nfn b() {}\n",
                 "fn z() {}\nfn b() {}\n",
+                "x.rs",
+                "x.rs",
+            ),
+            ("fn b() {}\n", "fn a() {}\nfn b() {}\n", "x.rs", "x.rs"),
+            // A deletion, then lines the sides share again.
+            (
+                "fn a() {}\nfn b() {}\nfn c() {}\nfn d() {}\n",
+                "fn a() {}\nfn c() {}\nfn d() {}\n",
                 "x.rs",
                 "x.rs",
             ),
@@ -718,65 +857,258 @@ mod tests {
                 "x.rs",
                 "x.rs",
             ),
-            // Line endings differ across sides: the prefix must not be shared
-            // on lines that only look equal after `\r` stripping.
+            // Line endings differ across sides.
             ("a\r\nb\r\n", "a\nb\n", "x.rs", "x.rs"),
             // No trailing newline, and a bare `\r` ending the content.
             ("a\nb\nc", "a\nb\nd", "x.rs", "x.rs"),
             ("a\nb\r", "a\nc\r", "x.rs", "x.rs"),
+            ("a\nb\n", "a\nb", "x.rs", "x.rs"),
             // Empty sides (added / deleted files).
             ("", "fn a() {}\n", "x.rs", "x.rs"),
             ("fn a() {}\n", "", "x.rs", "x.rs"),
             ("", "", "x.rs", "x.rs"),
             // Blank lines inside the prefix.
             ("a\n\n\nb\n", "a\n\n\nc\n", "x.rs", "x.rs"),
-            // A line too long to highlight, inside the shared prefix.
+            // A line too long to highlight: inside the prefix, and as the
+            // first line the sides share after a change.
             (
                 &format!("fn a() {{}}\n{long}\nfn b() {{}}\n"),
                 &format!("fn a() {{}}\n{long}\nfn c() {{}}\n"),
                 "x.rs",
                 "x.rs",
             ),
-            // A lone `\r` is a line break to the diff but not to `str::lines`,
-            // so the diff's prefix count names different lines here.
-            ("a\rb\nfoo(bar);\n", "a\rb\nx\n", "x.rs", "x.rs"),
-            // A prefix longer than a colour batch: the split clones flushed
-            // rows and a pending window.
             (
-                &format!("{}fn a() {{}}\n", "let x = 1;\n".repeat(100)),
-                &format!("{}fn b() {{}}\n", "let x = 1;\n".repeat(100)),
+                &format!("fn a() {{}}\n{long}\nfn b() {{}}\n"),
+                &format!("fn z() {{}}\n{long}\nfn b() {{}}\n"),
+                "x.rs",
+                "x.rs",
+            ),
+            // A lone `\r` is a line break to the diff but not to `str::lines`,
+            // so the ops name different lines here.
+            ("a\rb\nfoo(bar);\n", "a\rb\nx\n", "x.rs", "x.rs"),
+            // A prefix longer than a colour batch: the fork clones a pending
+            // window, after rows already coloured for both sides.
+            (
+                &format!("{filler}fn a() {{}}\n"),
+                &format!("{filler}fn b() {{}}\n"),
                 "x.rs",
                 "x.rs",
             ),
             // The same, with the long prefix ending inside an open branch.
             (
-                &format!(
-                    "{}const f = (\n  a,\n): Foo => 1;\n",
-                    "let x = 1;\n".repeat(100)
-                ),
-                &format!("{}const f = (\n  a,\n);\n", "let x = 1;\n".repeat(100)),
+                &format!("{filler}const f = (\n  a,\n): Foo => 1;\n"),
+                &format!("{filler}const f = (\n  a,\n);\n"),
                 "x.ts",
                 "x.ts",
             ),
-            // Rename across languages: same prefix text, different syntax.
+            // Changes a batch apart and closer: the sides re-join with rows
+            // pending, more than once.
+            (
+                &format!("fn a() {{}}\n{filler}fn b() {{}}\nfn c() {{}}\nfn d() {{}}\n{filler}"),
+                &format!("fn z() {{}}\n{filler}fn y() {{}}\nfn c() {{}}\nfn x() {{}}\n{filler}"),
+                "x.rs",
+                "x.rs",
+            ),
+            // A comment opened on one side only, closed by a line both share.
+            (
+                "fn a() {}\nfn b() {}\n// */\nfn c() {}\nfn d() {}\n",
+                "fn a() {}\n/*\nfn b() {}\n// */\nfn c() {}\nfn d() {}\n",
+                "x.rs",
+                "x.rs",
+            ),
+            // The same, never closed: the sides stay apart to the end.
+            (
+                &format!("fn a() {{}}\n{filler}"),
+                &format!("fn a() {{}}\n/*\n{filler}"),
+                "x.rs",
+                "x.rs",
+            ),
+            // Heredocs opened by different lines.
+            (
+                "cat <<EOF\nbody\nEOF\necho done\n",
+                "cat <<-EOF\nbody\nEOF\necho done\n",
+                "x.sh",
+                "x.sh",
+            ),
+            (
+                "cat <<A\nbody\nA\nB\necho done\n",
+                "cat <<B\nbody\nA\nB\necho done\n",
+                "x.sh",
+                "x.sh",
+            ),
+            // A branch open on one side across lines both share.
+            (
+                "const g = 1;\n  a,\n  b\n): Foo => 1;\nlet y: Foo = 1;\n",
+                "const f = (\n  a,\n  b\n): Foo => 1;\nlet y: Foo = 1;\n",
+                "x.ts",
+                "x.ts",
+            ),
+            // A fenced block in an embedded syntax, edited and re-fenced.
+            (
+                "# T\n\n```rust\nfn a() {}\n```\n\ntext *em*\n",
+                "# T\n\n```rust\nfn b() {\n```\n\ntext *em*\n",
+                "x.md",
+                "x.md",
+            ),
+            (
+                "# T\n\n```rust\nfn a() {}\n```\n\ntext *em*\n",
+                "# T\n\n```python\nfn a() {}\n```\n\ntext *em*\n",
+                "x.md",
+                "x.md",
+            ),
+            // Renames: within one syntax, and across languages.
+            (
+                "a = 1\nb = 2\nc = 3\n",
+                "a = 1\nb = 3\nc = 3\n",
+                "x.rs",
+                "y.rs",
+            ),
             ("a = 1\nb = 2\n", "a = 1\nb = 3\n", "x.rs", "x.py"),
         ];
 
         let h = Highlighter::new(None);
         for (old, new, old_name, new_name) in cases {
-            let prefix = leading_equal_lines(&diff_lines(old, new).ops);
-            let (got_old, got_new) = h.highlight_pair(old, new, old_name, new_name, prefix);
-            let want_old = h.highlight_file(old, old_name);
-            let want_new = h.highlight_file(new, new_name);
-            assert_eq!(
-                got_old.lines, want_old.lines,
-                "old side differs for {old:?} -> {new:?} (prefix {prefix})"
-            );
-            assert_eq!(
-                got_new.lines, want_new.lines,
-                "new side differs for {old:?} -> {new:?} (prefix {prefix})"
-            );
+            let ops = diff_lines(old, new).ops;
+            assert_pair_matches_independent(&h, (old, old_name), (new, new_name), &ops);
         }
+    }
+
+    /// The ops are a hint: ones that do not describe the content must not
+    /// change the output, whatever they claim is equal.
+    #[test]
+    fn test_highlight_pair_survives_wrong_ops() {
+        use crate::domain::diff::diff_lines;
+
+        let h = Highlighter::new(None);
+        let old = "fn a() {}\n/*\nfn b() {}\n*/\nfn c() {}\n";
+        let new = "fn a() {}\nfn z() {}\nfn b() {}\n\"\nfn c() {}\n";
+        let equal = |range: Range<usize>| DiffOp::Equal {
+            old_range: range.clone(),
+            new_range: range,
+        };
+        let cases = [
+            // Lines that differ, claimed equal.
+            vec![equal(0..5)],
+            // Not covering either side.
+            vec![],
+            vec![equal(0..2)],
+            vec![equal(0..9)],
+            // Another pair's ops.
+            diff_lines("a\nb\n", "b\na\nc\n").ops,
+        ];
+        for ops in &cases {
+            assert_pair_matches_independent(&h, (old, "x.rs"), (new, "x.rs"), ops);
+        }
+    }
+
+    /// Seeded line edits over real files, including ones that open a comment,
+    /// a string or a fence and so keep the sides apart.
+    #[test]
+    fn test_highlight_pair_matches_independent_on_random_edits() {
+        use crate::domain::diff::diff_lines;
+
+        let ts = "const f = (\n  a: number,\n): Foo => ({\n  x: 1,\n});\nlet y: Foo = 1;\n\
+                  function g<T>(a: T) {\n  return a ? [b] : { c: `d` };\n}\n"
+            .repeat(6);
+        let sources: [(&str, Vec<&str>); 4] = [
+            (
+                "app.rs",
+                include_str!("../app.rs").lines().take(150).collect(),
+            ),
+            (
+                "x.md",
+                include_str!("../../SETTINGS.md")
+                    .lines()
+                    .take(150)
+                    .collect(),
+            ),
+            (
+                "ci.yaml",
+                include_str!("../../.github/workflows/ci.yaml")
+                    .lines()
+                    .collect(),
+            ),
+            ("x.ts", ts.lines().collect()),
+        ];
+        let inserts = [
+            "/*", "*/", "\"", "```", "`", "{", "}", "<!--", "'", "x = (", "",
+        ];
+
+        let h = Highlighter::new(None);
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut below = |n: usize| {
+            // xorshift64
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let (mut shared, mut total) = (0, 0);
+        for (name, old_lines) in &sources {
+            for _ in 0..10 {
+                let mut new_lines = old_lines.clone();
+                for _ in 0..=below(4) {
+                    let at = below(new_lines.len());
+                    match below(4) {
+                        0 => drop(new_lines.remove(at)),
+                        1 => new_lines.insert(at, inserts[below(inserts.len())]),
+                        2 => new_lines[at] = inserts[below(inserts.len())],
+                        _ => new_lines.insert(at, old_lines[below(old_lines.len())]),
+                    }
+                }
+                let old = format!("{}\n", old_lines.join("\n"));
+                let new = format!("{}\n", new_lines.join("\n"));
+                let ops = diff_lines(&old, &new).ops;
+                let parsed = assert_pair_matches_independent(&h, (&old, name), (&new, name), &ops);
+                total += old_lines.len() + new_lines.len();
+                shared += old_lines.len() + new_lines.len() - parsed;
+            }
+        }
+        // Not vacuous: a good part of the lines went through a shared parse.
+        assert!(shared * 4 > total, "{shared} of {total} lines shared");
+    }
+
+    /// The sides re-join once their states agree, and only then: the count of
+    /// lines parsed says how many were shared.
+    #[test]
+    fn test_highlight_pair_rejoins_after_change() {
+        use crate::domain::diff::diff_lines;
+
+        let h = Highlighter::new(None);
+        let line = |i: usize| format!("fn f{i}() {{}}\n");
+        let old: String = (0..81).map(line).collect();
+        let with = |at: usize, replacement: &str| -> String {
+            (0..81)
+                .map(|i| {
+                    if i == at {
+                        replacement.to_string()
+                    } else {
+                        line(i)
+                    }
+                })
+                .collect()
+        };
+        let parsed = |new: &str| {
+            let ops = diff_lines(&old, new).ops;
+            assert_pair_matches_independent(&h, (&old, "x.rs"), (new, "x.rs"), &ops)
+        };
+
+        assert_eq!(parsed(&old), 81);
+        // The changed line once per side, every other line once.
+        assert_eq!(parsed(&with(40, "fn g() {}\n")), 82);
+        assert_eq!(parsed(&with(40, "")), 81);
+        assert_eq!(parsed(&with(40, "fn g() {}\nfn h() {}\n")), 83);
+        // An opener nothing closes: only the 40 lines before it are shared.
+        assert_eq!(parsed(&with(40, "/*\n")), 40 + 2 * 41);
+        // Closed three lines on: the lines in between are parsed per side.
+        let closed = with(40, "/*\n").replace(&line(43), "*/\n");
+        assert_eq!(parsed(&closed), 81 + 4);
+        assert_eq!(parsed(""), 81);
+
+        // A rename across syntaxes shares nothing.
+        let ops = diff_lines(&old, &old).ops;
+        let got = h.highlight_pair(&old, &old, "x.rs", "x.py", &ops);
+        assert_eq!(got.lines_parsed, 162);
     }
 
     /// The style of the span covering byte `at` of `row`.
@@ -832,34 +1164,82 @@ mod tests {
         assert_eq!(style_at(&got, 1, 2), style_at(&got, 3, 2));
     }
 
-    /// A branch open at the shared-prefix split resolves differently per side,
-    /// so each side corrects its own copy of the prefix rows.
+    /// Equivalent parse states are not enough to re-join: the scope stacks
+    /// the rows are coloured from must agree too.
+    #[test]
+    fn test_highlight_pair_stays_apart_while_colours_differ() {
+        let h = Highlighter::new(None);
+        let mut pass = h.pass();
+        let cursor = Cursor::new(h.detect_syntax("x.rs", ""), &pass.styler);
+        let mut pair = Pair {
+            old: cursor.clone(),
+            new: Some(cursor),
+            old_out: Vec::new(),
+            new_out: Vec::new(),
+        };
+        let comment = ScopeStackOp::Push(Scope::new("comment").expect("scope"));
+        let new = pair.new.as_mut().expect("the sides are apart");
+        new.colour
+            .apply(&mut pass.styler, &comment)
+            .expect("a push applies");
+        pair.shared_row(&mut pass, "fn a() {}");
+        assert!(pair.new.is_some());
+
+        let new = pair.new.as_mut().expect("the sides are apart");
+        new.colour
+            .apply(&mut pass.styler, &ScopeStackOp::Pop(1))
+            .expect("a pop applies");
+        pair.shared_row(&mut pass, "fn b() {}");
+        assert!(pair.new.is_none());
+    }
+
+    /// The sides re-join right after a branch resolves on one of them, with
+    /// that side's corrected rows still to colour.
+    #[test]
+    fn test_highlight_pair_rejoins_after_a_correction() {
+        use crate::domain::diff::diff_lines;
+
+        let h = Highlighter::new(None);
+        let old = "const g = 1;\n  a,\n  b\n): Foo => 1;\nlet y: Foo = 1;\nlet z = 2;\n";
+        let new = "const f = (\n  a,\n  b\n): Foo => 1;\nlet y: Foo = 1;\nlet z = 2;\n";
+        let ops = diff_lines(old, new).ops;
+        let parsed = assert_pair_matches_independent(&h, (old, "x.ts"), (new, "x.ts"), &ops);
+        // Line 0 and the three lines under the open branch per side, the rest once.
+        assert_eq!(parsed, 2 * 4 + 2);
+        let got = h.highlight_pair(old, new, "x.ts", "x.ts", &ops);
+        let annotation = style_at(&got.new, 4, "let y: ".len());
+        assert!(annotation.is_some());
+        assert_eq!(style_at(&got.new, 3, "): ".len()), annotation);
+    }
+
+    /// A branch open where the sides part resolves differently per side, so
+    /// each side corrects its own copy of the shared rows.
     #[test]
     fn test_highlight_pair_corrects_prefix_per_side() {
-        use crate::domain::diff::{diff_lines, leading_equal_lines};
+        use crate::domain::diff::diff_lines;
 
         let h = Highlighter::new(None);
         let old = "const f = (\n  a,\n  b\n): Foo => ({\n  x: 1,\n});\n";
         let new = "const f = (\n  a,\n  b\n);\n";
-        let prefix = leading_equal_lines(&diff_lines(old, new).ops);
-        assert_eq!(prefix, 3);
-        let (got_old, got_new) = h.highlight_pair(old, new, "x.ts", "x.ts", prefix);
-        assert_eq!(got_old.lines, h.highlight_file(old, "x.ts").lines);
-        assert_eq!(got_new.lines, h.highlight_file(new, "x.ts").lines);
-        assert_ne!(got_old.lines[1], got_new.lines[1]);
+        let ops = diff_lines(old, new).ops;
+        assert_pair_matches_independent(&h, (old, "x.ts"), (new, "x.ts"), &ops);
+        let got = h.highlight_pair(old, new, "x.ts", "x.ts", &ops);
+        assert_eq!(got.lines_parsed, 3 + 3 + 1);
+        assert_ne!(got.old.lines[1], got.new.lines[1]);
     }
 
     /// End of file while a branch is still open keeps the uncorrected rows.
-    /// These are also the prefix rows of the per-side test, so its split
-    /// happens with all three rows pending.
+    /// These are also the shared rows of the per-side test, so its sides
+    /// part with all three rows pending.
     #[test]
     fn test_highlight_eof_while_speculative() {
         let h = Highlighter::new(None);
-        let mut styler = Styler::new(&h.theme);
-        let lines = ["const f = (", "  a,", "  b"];
-        let mut cursor = Cursor::new(h.detect_syntax("x.ts", ""), &styler);
-        let (mut buf, mut out) = (String::new(), Vec::new());
-        h.parse_into(&mut styler, &mut cursor, &lines, &mut buf, &mut out);
+        let mut pass = h.pass();
+        let mut cursor = Cursor::new(h.detect_syntax("x.ts", ""), &pass.styler);
+        let mut out = Vec::new();
+        for line in ["const f = (", "  a,", "  b"] {
+            cursor.step(&mut pass, line, &mut out);
+        }
         assert!(
             cursor
                 .parse
@@ -867,7 +1247,7 @@ mod tests {
                 .is_some_and(ParseState::is_speculative)
         );
         assert_eq!((out.len(), cursor.pending.len()), (0, 3));
-        cursor.flush(&mut styler, &mut out);
+        cursor.flush(&mut pass.styler, &mut out);
         assert_eq!(out.len(), 3);
         assert!(out.iter().all(|row| !row.is_empty()));
     }
@@ -958,15 +1338,16 @@ mod tests {
     #[test]
     fn test_highlight_holds_at_most_a_batch_outside_branches() {
         let h = Highlighter::new(None);
-        let mut styler = Styler::new(&h.theme);
+        let mut pass = h.pass();
         let content = "fn a() {}\n".repeat(3 * COLOUR_BATCH + 1);
-        let lines: Vec<&str> = content.lines().collect();
-        let mut cursor = Cursor::new(h.detect_syntax("x.rs", ""), &styler);
-        let (mut buf, mut out) = (String::new(), Vec::new());
-        h.parse_into(&mut styler, &mut cursor, &lines, &mut buf, &mut out);
+        let mut cursor = Cursor::new(h.detect_syntax("x.rs", ""), &pass.styler);
+        let mut out = Vec::new();
+        for line in content.lines() {
+            cursor.step(&mut pass, line, &mut out);
+        }
         assert!(cursor.pending.len() < COLOUR_BATCH);
-        assert_eq!(out.len() + cursor.pending.len(), lines.len());
-        cursor.flush(&mut styler, &mut out);
+        assert_eq!(out.len() + cursor.pending.len(), content.lines().count());
+        cursor.flush(&mut pass.styler, &mut out);
         assert_eq!(out, h.highlight_file(&content, "x.rs").lines);
     }
 

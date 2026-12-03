@@ -1,12 +1,10 @@
-use crate::domain::diff::{
-    DiffStat, LineDiff, diff_inline, diff_lines, diff_stat, leading_equal_lines,
-};
+use crate::domain::diff::{DiffStat, LineDiff, diff_inline, diff_lines, diff_stat};
 use crate::domain::file_pair::FilePair;
 use crate::domain::fold::FoldState;
 use crate::domain::hunk::{AlignedRow, Hunk, build_aligned_rows, extract_hunks};
 use crate::highlight::{
-    DiffBg, DiffBgColors, Highlighter, SpanStyle, StyleInterner, StyledRows, StyledSpan,
-    compose_line,
+    DiffBg, DiffBgColors, HighlightedPair, Highlighter, SpanStyle, StyleInterner, StyledRows,
+    StyledSpan, compose_line,
 };
 use std::fs;
 use std::path::Path;
@@ -355,13 +353,11 @@ pub fn compose_diff_data(
     let aligned_rows = build_aligned_rows(&diff.ops);
     let hunks = extract_hunks(&aligned_rows, HUNK_CONTEXT);
 
-    let (old_highlight, new_highlight) = highlighter.highlight_pair(
-        old_content,
-        new_content,
-        old_filename,
-        filename,
-        leading_equal_lines(&diff.ops),
-    );
+    let HighlightedPair {
+        old: old_highlight,
+        new: new_highlight,
+        ..
+    } = highlighter.highlight_pair(old_content, new_content, old_filename, filename, &diff.ops);
 
     let default_fg = highlighter.default_fg();
 

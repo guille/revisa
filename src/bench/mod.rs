@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
-use crate::domain::diff::{DiffOp, LineDiff, diff_lines, leading_equal_lines};
+use crate::domain::diff::{DiffOp, LineDiff, diff_lines};
 use crate::domain::file_diff::{self, FileDiffData, LineIndex};
 use crate::domain::file_pair::{self, FileChangeKind, FilePair};
 use crate::domain::fold::FoldState;
@@ -53,25 +53,38 @@ struct ReadPair {
     diff: LineDiff,
 }
 
-/// How much of a pair's highlighting work is shareable between its sides.
+/// Lines both sides share before the first change.
+fn leading_equal_lines(ops: &[DiffOp]) -> usize {
+    match ops.first() {
+        Some(DiffOp::Equal {
+            old_range,
+            new_range,
+        }) if old_range.start == 0 && new_range.start == 0 => old_range.len(),
+        _ => 0,
+    }
+}
+
+/// How much of a pair's highlighting work its sides shared.
 ///
 /// A line's spans depend on the parse state left by the previous line, so
 /// two sides can share a parse only while their text *and* state agree.
-/// `parsed` is what the current prefix-only sharing feeds syntect;
-/// `floor` is what it would feed if every equal run were parsed once, i.e.
-/// assuming the states re-converge the moment the text does. Real
-/// re-convergence lands somewhere between the two, and `equal_runs` counts
-/// the join points a re-sync would have to pay for.
+/// `parsed` is what syntect was fed. `floor` is what it would be fed if the
+/// states re-converged the moment the text does, `prefix_only` what sharing
+/// only the leading equal run would feed it; both count every line, so
+/// `parsed` leaves their range when lines are too long to feed (below) or a
+/// pair shares nothing at all (above). `equal_runs` counts the points where
+/// the sides could re-join.
 #[derive(Default, Clone, Copy)]
 struct ShareStats {
     lines: usize,
     parsed: usize,
+    prefix_only: usize,
     floor: usize,
     equal_runs: usize,
 }
 
 impl ShareStats {
-    fn of(old_lines: usize, new_lines: usize, ops: &[DiffOp]) -> Self {
+    fn of(old_lines: usize, new_lines: usize, ops: &[DiffOp], parsed: usize) -> Self {
         let prefix = leading_equal_lines(ops);
         let (mut equal, mut runs) = (0, 0);
         for op in ops {
@@ -83,7 +96,8 @@ impl ShareStats {
         let lines = old_lines + new_lines;
         Self {
             lines,
-            parsed: lines - prefix,
+            parsed,
+            prefix_only: lines - prefix,
             floor: lines - equal,
             equal_runs: runs - usize::from(prefix > 0),
         }
@@ -92,6 +106,7 @@ impl ShareStats {
     fn add(&mut self, o: Self) {
         self.lines += o.lines;
         self.parsed += o.parsed;
+        self.prefix_only += o.prefix_only;
         self.floor += o.floor;
         self.equal_runs += o.equal_runs;
     }
@@ -101,8 +116,8 @@ impl ShareStats {
             ("lines", self.lines as f64),
             ("lines_per_s", rate(self.lines, wall_ms)),
             ("parsed_lines", self.parsed as f64),
+            ("prefix_only_lines", self.prefix_only as f64),
             ("floor_lines", self.floor as f64),
-            ("rejoin_lines", (self.parsed - self.floor) as f64),
             ("equal_runs", self.equal_runs as f64),
         ]
     }
@@ -326,11 +341,10 @@ pub fn run(opts: &Options) {
     }
 
     // highlight-pair: the app's highlight path — both sides of every pair,
-    // parsing the common leading run once. Compare its wall against
-    // `highlight` (sides parsed independently) for what prefix sharing buys
-    // today; the `ShareStats` counters bound what re-joining after every
-    // equal run could still add. Broken out per edit shape, since that is
-    // what decides whether the streams ever re-converge.
+    // parsing once the lines they share. Compare its wall against `highlight`
+    // (sides parsed independently) for what sharing buys; the `ShareStats`
+    // counters place it between the two bounds. Broken out per edit shape,
+    // since that is what decides whether the streams ever re-converge.
     if want("highlight-pair") {
         let inputs: Vec<(&FilePair, &ReadPair, String, String, &'static str)> = pairs
             .iter()
@@ -352,15 +366,16 @@ pub fn run(opts: &Options) {
             per_shape.clear();
             for (_, r, name, old_name, shape) in &inputs {
                 let start = Instant::now();
-                black_box(highlighter.highlight_pair(
+                let pair = black_box(highlighter.highlight_pair(
                     r.old.content(),
                     r.new.content(),
                     old_name,
                     name,
-                    leading_equal_lines(&r.diff.ops),
+                    &r.diff.ops,
                 ));
                 let ms = start.elapsed().as_secs_f64() * 1000.0;
-                let stats = ShareStats::of(r.old.len(), r.new.len(), &r.diff.ops);
+                let stats =
+                    ShareStats::of(r.old.len(), r.new.len(), &r.diff.ops, pair.lines_parsed);
                 match per_shape.iter_mut().find(|(s, _, _)| s == shape) {
                     Some(slot) => {
                         slot.1 += ms;
