@@ -252,6 +252,12 @@ fn run_diff(left: PathBuf, right: PathBuf, config: Option<PathBuf>, filter_uncha
             .collect(),
     );
 
+    // Overlaps window creation; joined once the window exists.
+    let preload = {
+        let settings = settings.clone();
+        std::thread::spawn(move || app::Preload::new(file_pairs, theme_path.as_deref(), settings))
+    };
+
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 900.0])
@@ -265,14 +271,11 @@ fn run_diff(left: PathBuf, right: PathBuf, config: Option<PathBuf>, filter_uncha
         Box::new(|cc| {
             configure_visuals(&cc.egui_ctx, &settings);
             let font_variants = configure_fonts(&cc.egui_ctx, &settings);
-            let state = app::AppState::new(
-                file_pairs,
-                review_state,
-                theme_path.as_deref(),
-                cc.egui_ctx.clone(),
-                settings,
-                font_variants,
-            );
+            let preload = preload
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            let state =
+                app::AppState::new(preload, review_state, cc.egui_ctx.clone(), font_variants);
             let auto_diff_mode_pending = state.settings.behavior.default_diff_mode
                 == domain::settings::DiffModePreference::Auto;
             Ok(Box::new(RevisaApp {

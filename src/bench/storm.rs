@@ -6,7 +6,7 @@
 //! calls the GUI uses rather than from an assumed rate. Only the compositor is
 //! simulated: `--fps` caps how soon a requested repaint can become a frame.
 
-use crate::app::{AppState, FontVariants};
+use crate::app::{AppState, FontVariants, Preload};
 use crate::domain::file_pair;
 use crate::domain::review_state::ReviewState;
 use crate::domain::settings::{RenameLimit, Settings};
@@ -47,11 +47,9 @@ pub fn run(opts: &Options) {
     settings.behavior.max_diff_lines = corpus.max_diff_lines;
     let start = Instant::now();
     let mut state = AppState::new(
-        pairs,
+        Preload::new(pairs, None, settings),
         review_state,
-        None,
         ctx.clone(),
-        settings,
         FontVariants {
             has_bold: false,
             has_italic: false,

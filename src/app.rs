@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
-/// File 0 is built before the window opens only up to this many lines a side.
+/// File 0 is built before the first frame only up to this many lines a side.
 const FIRST_FILE_SYNC_LINES: usize = 4_000;
 
 /// Font variant availability, populated by `configure_fonts` at startup.
@@ -186,6 +186,65 @@ pub struct AppState {
     pub force_computing: HashSet<usize>,
 }
 
+/// Startup work that needs no window, so it can overlap window creation:
+/// highlighter load, phase 1, and the files built up front.
+pub struct Preload {
+    file_pairs: Vec<FilePair>,
+    settings: crate::domain::settings::Settings,
+    highlighter: Arc<Highlighter>,
+    diff_stats: Vec<Option<DiffStat>>,
+    diff_cache: HashMap<usize, FileDiffData>,
+    /// Read and diffed but not built; left to the background pool.
+    pending: Vec<Option<PairDiff>>,
+}
+
+impl Preload {
+    pub fn new(
+        file_pairs: Vec<FilePair>,
+        theme_path: Option<&Path>,
+        settings: crate::domain::settings::Settings,
+    ) -> Self {
+        let highlighter = Arc::new(Highlighter::new(theme_path));
+
+        // Phase 1: read all files and compute diffs in parallel.
+        let max_lines = settings.behavior.max_diff_lines;
+        let phase1: Vec<PairDiff> = file_pairs
+            .par_iter()
+            .map(|p| read_and_diff(p, max_lines))
+            .collect();
+
+        let diff_stats: Vec<Option<DiffStat>> = phase1.iter().map(|p| p.stat).collect();
+
+        // Phase 2: build placeholders and a small file 0 now; the background
+        // pool computes the rest.
+        let mut diff_cache = HashMap::new();
+        let mut pending: Vec<Option<PairDiff>> = phase1.into_iter().map(Some).collect();
+        for (i, slot) in pending.iter_mut().enumerate() {
+            let build_now = slot.as_ref().is_some_and(|read| {
+                read.is_placeholder()
+                    || (i == 0
+                        && read.old_lines.len().max(read.new_lines.len()) <= FIRST_FILE_SYNC_LINES)
+            });
+            if build_now {
+                let read = slot.take().expect("phase 1 populated every entry");
+                diff_cache.insert(
+                    i,
+                    file_diff_data(&file_pairs[i], read, &highlighter, &settings),
+                );
+            }
+        }
+
+        Self {
+            file_pairs,
+            settings,
+            highlighter,
+            diff_stats,
+            diff_cache,
+            pending,
+        }
+    }
+}
+
 impl AppState {
     /// Shared constructor logic for `new` and `new_for_test`.
     #[allow(clippy::too_many_arguments)]
@@ -265,65 +324,38 @@ impl AppState {
     }
 
     pub fn new(
-        file_pairs: Vec<FilePair>,
+        preload: Preload,
         review_state: ReviewState,
-        theme_path: Option<&Path>,
         ctx: eframe::egui::Context,
-        settings: crate::domain::settings::Settings,
         font_variants: FontVariants,
     ) -> Self {
-        let highlighter = Arc::new(Highlighter::new(theme_path));
-
-        // Phase 1: Read all files and compute diffs in parallel (one pass).
-        // Results are cached for reuse in phases 2 & 3.
-        let max_lines = settings.behavior.max_diff_lines;
-        let phase1: Vec<PairDiff> = file_pairs
-            .par_iter()
-            .map(|p| read_and_diff(p, max_lines))
-            .collect();
-
-        let diff_stats: Vec<Option<DiffStat>> = phase1.iter().map(|p| p.stat).collect();
-
-        // Phase 2: build placeholders and a small file 0 now; the background
-        // thread computes the rest.
-        let mut diff_cache = HashMap::new();
-        let mut cached_contents: Vec<Option<PairDiff>> = phase1.into_iter().map(Some).collect();
-        for (i, slot) in cached_contents.iter_mut().enumerate() {
-            let build_now = slot.as_ref().is_some_and(|read| {
-                read.is_placeholder()
-                    || (i == 0
-                        && read.old_lines.len().max(read.new_lines.len()) <= FIRST_FILE_SYNC_LINES)
-            });
-            if build_now {
-                let read = slot.take().expect("phase 1 populated every entry");
-                diff_cache.insert(
-                    i,
-                    file_diff_data(&file_pairs[i], read, &highlighter, &settings),
-                );
-            }
-        }
+        let Preload {
+            file_pairs,
+            settings,
+            highlighter,
+            diff_stats,
+            diff_cache,
+            pending,
+        } = preload;
 
         let (tx, bg_rx) = std::sync::mpsc::channel();
         let bg_tx = BgSender { tx, ctx: Some(ctx) };
         let files_computed = diff_cache.len();
 
-        if cached_contents.iter().any(Option::is_some) {
+        if pending.iter().any(Option::is_some) {
             let hl = Arc::clone(&highlighter);
             let pairs: Vec<FilePair> = file_pairs.clone();
             let bg_settings = settings.clone();
             let bg = bg_tx.clone();
             std::thread::spawn(move || {
-                cached_contents
-                    .into_par_iter()
-                    .enumerate()
-                    .for_each(|(i, cached)| {
-                        let Some(read) = cached else {
-                            return; // already built in phase 2
-                        };
-                        let data = recover(|| file_diff_data(&pairs[i], read, &hl, &bg_settings))
-                            .unwrap_or_else(|| failed_diff_data(&bg_settings));
-                        bg.send(BgMsg::Loaded(i, data));
-                    });
+                pending.into_par_iter().enumerate().for_each(|(i, read)| {
+                    let Some(read) = read else {
+                        return; // built by `Preload`
+                    };
+                    let data = recover(|| file_diff_data(&pairs[i], read, &hl, &bg_settings))
+                        .unwrap_or_else(|| failed_diff_data(&bg_settings));
+                    bg.send(BgMsg::Loaded(i, data));
+                });
             });
         }
 
@@ -1299,7 +1331,7 @@ mod tests {
         assert!(!s.excluded_dirs.contains(&PathBuf::from("lib")));
     }
 
-    /// `AppState::new` builds placeholders for oversized and binary files up
+    /// `Preload::new` builds placeholders for oversized and binary files up
     /// front, reading the line counts carried on `PairDiff`.
     #[test]
     fn new_builds_placeholders_for_large_and_binary_files() {
@@ -1357,11 +1389,9 @@ mod tests {
         };
         let review = ReviewState::new(pairs.iter().map(|p| p.relative_path.clone()).collect());
         let state = AppState::new(
-            pairs,
+            Preload::new(pairs, None, settings),
             review,
-            None,
             eframe::egui::Context::default(),
-            settings,
             FontVariants {
                 has_bold: false,
                 has_italic: false,
@@ -1392,7 +1422,7 @@ mod tests {
         assert!(state.diff_stats[binary].is_none());
     }
 
-    /// File 0 is built before the window only when small; a larger one is
+    /// File 0 is built up front only when small; a larger one is
     /// left to the background pool and arrives through `poll_background`.
     #[test]
     fn new_builds_file_zero_eagerly_only_when_small() {
@@ -1430,11 +1460,9 @@ mod tests {
                 ..defaults
             };
             AppState::new(
-                pairs,
+                Preload::new(pairs, None, settings),
                 review,
-                None,
                 eframe::egui::Context::default(),
-                settings,
                 FontVariants {
                     has_bold: false,
                     has_italic: false,
