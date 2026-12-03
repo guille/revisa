@@ -1,8 +1,6 @@
 use crate::app::AppState;
-use crate::domain::diff::DiffStat;
 use crate::domain::file_diff::Placeholder;
-use crate::domain::file_pair::FileChangeKind;
-use crate::domain::file_tree::{FlatEntryKind, toggle_dir};
+use crate::domain::file_tree::{FlatDir, FlatEntryKind};
 use eframe::egui;
 use std::fmt::Write;
 
@@ -23,7 +21,6 @@ pub const SIDEBAR_MIN_WIDTH: f32 = 150.0;
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     // Derive sidebar font sizes from the main font size.
     let sidebar_font_size = (state.settings.font.size * super::common::UI_FONT_RATIO).round();
-    let file_row_height = sidebar_font_size + 7.0;
 
     // App name + version — subtle, dimmed label.
     ui.add_space(8.0);
@@ -141,191 +138,239 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     ui.separator();
     ui.add_space(4.0);
 
-    let selected = state.selected_file();
-    let nf = state.settings.behavior.use_nerdfont_icons;
-
-    // Use cached flat tree.
-    let flat = state.flat_tree();
-
-    // Track deferred actions.
-    let mut clicked_file: Option<usize> = None;
-    let mut toggled_file: Option<usize> = None;
-    let mut toggle_dir_path: Option<Vec<usize>> = None;
-    let mut exclude_dir_path: Option<std::path::PathBuf> = None;
-
-    egui::ScrollArea::vertical()
-        .auto_shrink([false; 2])
-        .show(ui, |ui| {
-            for entry in flat {
-                let indent = entry.depth as f32 * INDENT_PX;
-
-                match &entry.kind {
-                    FlatEntryKind::Dir {
-                        name,
-                        path,
-                        expanded,
-                        dir_path,
-                    } => {
-                        // Skip directories that are excluded (or nested under an excluded dir).
-                        if state
-                            .excluded_dirs
-                            .iter()
-                            .any(|ex| dir_path.starts_with(ex))
-                        {
-                            continue;
-                        }
-                        let dir_name = name.clone();
-                        let available_w = ui.available_width();
-                        let dir_row = clickable_row(ui, ("dir", dir_path), |ui| {
-                            ui.set_min_width(available_w);
-                            ui.set_max_width(available_w);
-                            ui.add_space(indent);
-                            let arrow = if *expanded {
-                                icon_dir_expanded(nf)
-                            } else {
-                                icon_dir_collapsed(nf)
-                            };
-                            // Arrow icon.
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(arrow).color(DIR_COLOR))
-                                    .selectable(false),
-                            );
-                            // Dir name — truncate in remaining space, egui shows tooltip when elided.
-                            let remaining = ui.available_width();
-                            let dir_label = format!("{dir_name}/");
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(remaining, file_row_height),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&dir_label).color(DIR_COLOR),
-                                        )
-                                        .selectable(false)
-                                        .truncate(),
-                                    );
-                                },
-                            );
-                        });
-
-                        if dir_row.clicked() {
-                            toggle_dir_path = Some(path.clone());
-                        }
-                        // Skip the popup machinery for rows whose menu is closed.
-                        if dir_row.secondary_clicked() || dir_row.context_menu_opened() {
-                            dir_row.context_menu(|ui| {
-                                ui.set_min_width(140.0);
-                                if ui.button(format!("Exclude {dir_name}/")).clicked() {
-                                    exclude_dir_path = Some(dir_path.clone());
-                                }
-                            });
-                        }
-                        if dir_row.container_hovered() {
-                            ui.painter().rect_filled(
-                                dir_row.rect,
-                                0.0,
-                                egui::Color32::from_white_alpha(5),
-                            );
-                        }
-                    }
-                    FlatEntryKind::File { name, file_idx } => {
-                        let file_idx = *file_idx;
-                        // Skip excluded files.
-                        if state.is_file_excluded(file_idx) {
-                            continue;
-                        }
-                        let kind = state.file_pairs[file_idx].kind;
-                        let reviewed = state
-                            .review_state
-                            .is_reviewed(&state.file_pairs[file_idx].relative_path);
-                        let stat = state.diff_stats.get(file_idx).copied().flatten();
-                        let is_selected = file_idx == selected;
-
-                        let mut cb_clicked = false;
-                        let row = clickable_row(ui, ("file", file_idx), |ui| {
-                            cb_clicked = render_file_row_inner(
-                                ui,
-                                state,
-                                file_idx,
-                                name,
-                                kind,
-                                stat,
-                                is_selected,
-                                reviewed,
-                                indent,
-                                file_row_height,
-                                sidebar_font_size,
-                            );
-                        });
-
-                        if cb_clicked {
-                            toggled_file = Some(file_idx);
-                        }
-                        // The checkbox sits above the row, so it takes its own clicks.
-                        if row.clicked() {
-                            clicked_file = Some(file_idx);
-                        }
-
-                        if is_selected {
-                            ui.painter().rect_filled(
-                                row.rect,
-                                0.0,
-                                egui::Color32::from_white_alpha(10),
-                            );
-                        } else if row.container_hovered() {
-                            ui.painter().rect_filled(
-                                row.rect,
-                                0.0,
-                                egui::Color32::from_white_alpha(5),
-                            );
-                        }
-
-                        // Auto-scroll to keep selected file visible (only on file change).
-                        if is_selected && state.sidebar_scroll_to_selected {
-                            row.scroll_to_me(Some(egui::Align::Center));
-                        }
-                    }
-                }
-            }
-
-            // Bottom padding so last item doesn't bleed into status bar.
-            ui.add_space(8.0);
-        });
-
-    // Apply deferred mutations.
-    if let Some(path) = toggle_dir_path {
-        toggle_dir(&mut state.file_tree, &path);
-        state.rebuild_flat_tree();
-    }
-    if let Some(idx) = toggled_file {
-        let path = state.file_pairs[idx].relative_path.clone();
-        state.review_state.toggle(&path);
-        state.refresh_review_counts();
-    }
-    if let Some(idx) = clicked_file {
-        state.select_file(idx);
-    }
-    if let Some(dir) = exclude_dir_path {
-        state.exclude_dir(&dir);
+    let style = RowStyle::for_font(sidebar_font_size);
+    match rows(ui, state, style) {
+        Some(RowAction::Select(idx)) => state.select_file(idx),
+        Some(RowAction::ToggleReviewed(idx)) => {
+            let path = state.file_pairs[idx].relative_path.clone();
+            state.review_state.toggle(&path);
+            state.refresh_review_counts();
+        }
+        Some(RowAction::ToggleDir(path)) => state.toggle_dir(&path),
+        Some(RowAction::ExcludeDir(dir)) => {
+            state.exclude_dir(&dir);
+        }
+        None => {}
     }
 
     // Consume the scroll-to-selected flag after this frame.
     state.sidebar_scroll_to_selected = false;
 }
 
-/// Lay out a sidebar row as one click target. egui registers the container
-/// below its children, so the checkbox and label tooltips still win.
-/// An explicit id keeps a row's interaction state when rows above it change.
+/// What a click in the file list asks for, applied once the rows are drawn.
+enum RowAction {
+    Select(usize),
+    ToggleReviewed(usize),
+    ToggleDir(Vec<usize>),
+    ExcludeDir(std::path::PathBuf),
+}
+
+#[derive(Clone, Copy)]
+struct RowStyle {
+    /// Height a row's contents are laid out to; its slot may be taller.
+    content_height: f32,
+    font_size: f32,
+}
+
+impl RowStyle {
+    fn for_font(font_size: f32) -> Self {
+        Self {
+            content_height: font_size + 7.0,
+            font_size,
+        }
+    }
+}
+
+/// Where rows go: row `i` fills `slot(i)`, one pitch below row `i - 1`.
+struct RowGrid {
+    origin: egui::Pos2,
+    width: f32,
+    slot_height: f32,
+    pitch: f32,
+}
+
+/// Space below the last row, so it doesn't bleed into the status bar.
+const BOTTOM_PAD: f32 = 8.0;
+
+impl RowGrid {
+    /// The checkbox is `interact_size.y` tall, so no slot is shorter.
+    fn new(
+        origin: egui::Pos2,
+        width: f32,
+        style: RowStyle,
+        spacing: &egui::style::Spacing,
+    ) -> Self {
+        let slot_height = style.content_height.max(spacing.interact_size.y);
+        Self {
+            origin,
+            width,
+            slot_height,
+            pitch: slot_height + spacing.item_spacing.y,
+        }
+    }
+
+    fn slot(&self, i: usize) -> egui::Rect {
+        egui::Rect::from_min_size(
+            self.origin + egui::vec2(0.0, i as f32 * self.pitch),
+            egui::vec2(self.width, self.slot_height),
+        )
+    }
+
+    /// The rows overlapping `view`, given relative to `origin`.
+    fn visible(&self, view: egui::Rangef, len: usize) -> std::ops::Range<usize> {
+        let first = ((view.min / self.pitch).floor().max(0.0) as usize).min(len);
+        let end = ((view.max / self.pitch).ceil().max(0.0) as usize).clamp(first, len);
+        first..end
+    }
+
+    fn content_height(&self, len: usize) -> f32 {
+        self.pitch * len as f32 + BOTTOM_PAD
+    }
+}
+
+/// Lay out the rows inside the scroll viewport. Only rows the viewport
+/// overlaps are laid out; each sits in its grid slot whatever its contents.
+fn rows(ui: &mut egui::Ui, state: &AppState, style: RowStyle) -> Option<RowAction> {
+    let flat = state.file_tree().rows();
+    let selected = state.selected_file();
+    let scroll_to = state
+        .sidebar_scroll_to_selected
+        .then(|| {
+            flat.iter().position(
+                |e| matches!(e.kind, FlatEntryKind::File { file_idx, .. } if file_idx == selected),
+            )
+        })
+        .flatten();
+
+    egui::ScrollArea::vertical()
+        .auto_shrink([false; 2])
+        .show_viewport(ui, |ui, viewport| {
+            let grid = RowGrid::new(
+                ui.max_rect().left_top(),
+                ui.max_rect().width(),
+                style,
+                ui.spacing(),
+            );
+            ui.set_height(grid.content_height(flat.len()));
+            if let Some(i) = scroll_to {
+                ui.scroll_to_rect(grid.slot(i), Some(egui::Align::Center));
+            }
+            let mut action = None;
+            for i in grid.visible(viewport.y_range(), flat.len()) {
+                let entry = &flat[i];
+                let indent = entry.depth as f32 * INDENT_PX;
+                let row_action = match &entry.kind {
+                    FlatEntryKind::Dir(dir) => dir_row(ui, grid.slot(i), state, dir, indent, style),
+                    FlatEntryKind::File { name, file_idx } => {
+                        file_row(ui, grid.slot(i), state, *file_idx, name, indent, style)
+                    }
+                };
+                action = row_action.or(action);
+            }
+            action
+        })
+        .inner
+}
+
+fn dir_row(
+    ui: &mut egui::Ui,
+    slot: egui::Rect,
+    state: &AppState,
+    dir: &FlatDir,
+    indent: f32,
+    style: RowStyle,
+) -> Option<RowAction> {
+    let nerd_font = state.settings.behavior.use_nerdfont_icons;
+    let row = clickable_row(ui, slot, ("dir", &dir.dir_path), |ui| {
+        ui.add_space(indent);
+        let arrow = if dir.expanded {
+            icon_dir_expanded(nerd_font)
+        } else {
+            icon_dir_collapsed(nerd_font)
+        };
+        ui.add(egui::Label::new(egui::RichText::new(arrow).color(DIR_COLOR)).selectable(false));
+        // Truncated in the remaining space; egui shows a tooltip when elided.
+        let remaining = ui.available_width();
+        ui.allocate_ui_with_layout(
+            egui::vec2(remaining, style.content_height),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("{}/", dir.name)).color(DIR_COLOR),
+                    )
+                    .selectable(false)
+                    .truncate(),
+                );
+            },
+        );
+    });
+
+    let mut action = row
+        .clicked()
+        .then(|| RowAction::ToggleDir(dir.path.clone()));
+    // Skip the popup machinery for rows whose menu is closed.
+    if row.secondary_clicked() || row.context_menu_opened() {
+        row.context_menu(|ui| {
+            ui.set_min_width(140.0);
+            if ui.button(format!("Exclude {}/", dir.name)).clicked() {
+                action = Some(RowAction::ExcludeDir(dir.dir_path.clone()));
+            }
+        });
+    }
+    if row.container_hovered() {
+        ui.painter()
+            .rect_filled(slot, 0.0, egui::Color32::from_white_alpha(5));
+    }
+    action
+}
+
+fn file_row(
+    ui: &mut egui::Ui,
+    slot: egui::Rect,
+    state: &AppState,
+    file_idx: usize,
+    name: &str,
+    indent: f32,
+    style: RowStyle,
+) -> Option<RowAction> {
+    let mut cb_clicked = false;
+    let row = clickable_row(ui, slot, ("file", file_idx), |ui| {
+        cb_clicked = render_file_row_inner(ui, state, file_idx, name, indent, style);
+    });
+
+    if file_idx == state.selected_file() {
+        ui.painter()
+            .rect_filled(slot, 0.0, egui::Color32::from_white_alpha(10));
+    } else if row.container_hovered() {
+        ui.painter()
+            .rect_filled(slot, 0.0, egui::Color32::from_white_alpha(5));
+    }
+    // The checkbox sits above the row, so it takes its own clicks.
+    if cb_clicked {
+        Some(RowAction::ToggleReviewed(file_idx))
+    } else {
+        row.clicked().then_some(RowAction::Select(file_idx))
+    }
+}
+
+/// Lay out a row's contents centred in `slot`, as one click target under its
+/// children. The explicit id survives rows above it changing.
 fn clickable_row(
     ui: &mut egui::Ui,
+    slot: egui::Rect,
     id_salt: impl egui::AsIdSalt,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) -> egui::Response {
     let builder = egui::UiBuilder::new()
+        .max_rect(slot)
+        .layout(egui::Layout::left_to_right(egui::Align::Center))
         .scope_id(ui.scope_id().with(id_salt))
         .sense(egui::Sense::CLICK);
     ui.scope_builder(builder, |ui| {
-        ui.horizontal(add_contents);
+        // The whole slot is the click target, however little the contents fill.
+        ui.set_min_size(slot.size());
+        add_contents(ui);
     })
     .response
 }
@@ -333,24 +378,27 @@ fn clickable_row(
 /// Render the inner contents of a file row in the sidebar.
 ///
 /// Returns `true` if the review checkbox was toggled.
-#[allow(clippy::too_many_arguments)]
 fn render_file_row_inner(
     ui: &mut egui::Ui,
     state: &AppState,
     file_idx: usize,
     name: &str,
-    kind: FileChangeKind,
-    stat: Option<DiffStat>,
-    is_selected: bool,
-    reviewed: bool,
     indent: f32,
-    row_height: f32,
-    font_size: f32,
+    style: RowStyle,
 ) -> bool {
+    let RowStyle {
+        content_height,
+        font_size,
+    } = style;
+    let is_selected = file_idx == state.selected_file();
+    let pair = &state.file_pairs[file_idx];
+    let kind = pair.kind;
+    let reviewed = state.review_state.is_reviewed(&pair.relative_path);
+    let stat = state.diff_stats.get(file_idx).copied().flatten();
     ui.set_min_width(ui.available_width());
 
     // Accent gutter: always reserve space, only paint for selected.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(2.0, row_height), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(2.0, content_height), egui::Sense::hover());
     if is_selected {
         ui.painter().rect_filled(rect, 0.0, ACCENT_COLOR);
     }
@@ -443,7 +491,7 @@ fn render_file_row_inner(
         egui::RichText::new(name)
     };
     ui.allocate_ui_with_layout(
-        egui::vec2(name_width, row_height),
+        egui::vec2(name_width, content_height),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.add(egui::Label::new(text).selectable(false).truncate());
@@ -455,7 +503,7 @@ fn render_file_row_inner(
         let remaining = ui.available_width();
         if remaining > 10.0 {
             ui.allocate_ui_with_layout(
-                egui::vec2(remaining, row_height),
+                egui::vec2(remaining, content_height),
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
                     if is_binary {
@@ -509,4 +557,52 @@ fn render_bin_pill(ui: &mut egui::Ui, font_size: f32) {
     );
     ui.painter()
         .galley(pill_rect.min + pad, galley, egui::Color32::TRANSPARENT);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RowGrid, RowStyle};
+    use eframe::egui::{Rangef, pos2, style::Spacing};
+
+    #[test]
+    fn row_grid_slots_and_visible_range() {
+        // Default spacing: 20px interact height, 3px between rows.
+        let grid = RowGrid::new(
+            pos2(10.0, 100.0),
+            300.0,
+            RowStyle::for_font(12.0),
+            &Spacing::default(),
+        );
+        assert_eq!(grid.slot(1).min.y - grid.slot(0).min.y, 23.0);
+        assert_eq!(grid.slot(2).min, pos2(10.0, 146.0));
+        assert_eq!(grid.slot(2).height(), 20.0);
+        assert_eq!(grid.content_height(10), 238.0);
+        let big = RowGrid::new(
+            pos2(0.0, 0.0),
+            1.0,
+            RowStyle::for_font(24.0),
+            &Spacing::default(),
+        );
+        assert_eq!(
+            big.slot(1).min.y,
+            34.0,
+            "content taller than interact height"
+        );
+
+        let rows = |min, max, len| grid.visible(Rangef::new(min, max), len);
+        assert_eq!(rows(0.0, 400.0, 0), 0..0, "empty list");
+        assert_eq!(rows(0.0, 400.0, 5), 0..5, "shorter than the viewport");
+        assert_eq!(
+            rows(30.0, 100.0, 50),
+            1..5,
+            "partly visible rows at both ends"
+        );
+        assert_eq!(
+            rows(46.0, 92.0, 50),
+            2..4,
+            "a row starting at the bottom edge is out"
+        );
+        assert_eq!(rows(-50.0, 100.0, 50), 0..5, "overscroll above the top");
+        assert_eq!(rows(2000.0, 2300.0, 10), 10..10, "viewport past the end");
+    }
 }

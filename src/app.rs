@@ -3,7 +3,7 @@ use crate::domain::file_diff::{
     FileDiffData, PairDiff, failed_diff_data, file_diff_data, read_and_diff,
 };
 use crate::domain::file_pair::FilePair;
-use crate::domain::file_tree::{FlatEntry, TreeNode, build_tree, flatten_tree};
+use crate::domain::file_tree::FileTree;
 use crate::domain::fold::DiffMode;
 use crate::domain::review_state::ReviewState;
 use crate::domain::search::SearchMatch;
@@ -126,10 +126,8 @@ pub struct AppState {
     pub help_open: bool,
     /// Per-file diff statistics (eagerly computed at startup).
     pub diff_stats: Vec<Option<DiffStat>>,
-    /// File tree for sidebar rendering.
-    pub file_tree: Vec<TreeNode>,
-    /// Cached flattened tree (invalidated on toggle_dir).
-    flat_tree_cache: Vec<FlatEntry>,
+    /// The sidebar's tree, the per-file exclusions and the rows they produce.
+    tree: FileTree,
     /// Set to true when selected_file changes; consumed by sidebar to scroll into view.
     pub sidebar_scroll_to_selected: bool,
     /// Rect of the diff view area (set after panel layout, used for scroll hit-testing).
@@ -165,9 +163,7 @@ pub struct AppState {
     /// Timestamp when the path was last copied to clipboard (for feedback indicator).
     pub copied_at: Option<std::time::Instant>,
     /// Directories excluded from the UI (relative path prefixes).
-    pub excluded_dirs: Vec<std::path::PathBuf>,
-    /// Per-file exclusion bitset (indexed by file_pairs index). Rebuilt on exclusion change.
-    pub excluded_files: Vec<bool>,
+    excluded_dirs: Vec<std::path::PathBuf>,
     /// Cached visible file count (invalidated on exclusion change).
     pub cached_visible_count: usize,
     /// Cached number of reviewed files (excluding excluded dirs).
@@ -261,13 +257,7 @@ impl AppState {
     ) -> Self {
         let total_added: usize = diff_stats.iter().flatten().map(|s| s.added).sum();
         let total_deleted: usize = diff_stats.iter().flatten().map(|s| s.deleted).sum();
-        let file_tree = build_tree(
-            &file_pairs
-                .iter()
-                .enumerate()
-                .map(|(i, fp)| (i, fp.relative_path.as_path()))
-                .collect::<Vec<_>>(),
-        );
+        let tree = FileTree::new(file_pairs.iter().map(|fp| fp.relative_path.as_path()));
         let file_pairs_len = file_pairs.len();
         Self {
             file_pairs,
@@ -281,8 +271,7 @@ impl AppState {
             sidebar_visible: settings.behavior.sidebar_width > 0.0,
             help_open: false,
             diff_stats,
-            flat_tree_cache: flatten_tree(&file_tree),
-            file_tree,
+            tree,
             sidebar_scroll_to_selected: true,
             diff_rect: None,
             diff_content_rect: None,
@@ -305,7 +294,6 @@ impl AppState {
                 .or_else(|| std::env::var("EDITOR").ok()),
             copied_at: None,
             excluded_dirs: Vec::new(),
-            excluded_files: vec![false; file_pairs_len],
             cached_visible_count: file_pairs_len,
             cached_reviewed_count: 0,
             cached_total_added: total_added,
@@ -600,17 +588,6 @@ impl AppState {
         }
     }
 
-    /// Rebuild the per-file exclusion bitset from `excluded_dirs`.
-    #[cfg(test)]
-    fn rebuild_excluded_files(&mut self) {
-        for (i, fp) in self.file_pairs.iter().enumerate() {
-            self.excluded_files[i] = self
-                .excluded_dirs
-                .iter()
-                .any(|dir| fp.relative_path.starts_with(dir));
-        }
-    }
-
     /// Open the currently selected file in `editor_cmd` (resolved at startup).
     /// Only opens the new (right) file — opening deleted files is not useful.
     pub fn open_in_editor(&self) {
@@ -670,18 +647,15 @@ impl AppState {
         line_at(middle).or_else(|| line_at(top))
     }
 
-    /// Get the cached flattened file tree, recomputing if needed.
-    pub fn flat_tree(&self) -> &[FlatEntry] {
-        // Cache is always populated after construction; treat absence as empty.
-        &self.flat_tree_cache
+    pub fn file_tree(&self) -> &FileTree {
+        &self.tree
     }
 
-    /// Invalidate and rebuild the flattened tree cache (call after toggle_dir).
-    pub fn rebuild_flat_tree(&mut self) {
-        self.flat_tree_cache = flatten_tree(&self.file_tree);
+    /// Collapse or expand the directory at `path` (child indices from the root).
+    pub fn toggle_dir(&mut self, path: &[usize]) {
+        self.tree.toggle_dir(path);
     }
 
-    /// Select a file by index. Resets scroll position.
     pub fn selected_file(&self) -> usize {
         self.selected_file
     }
@@ -885,7 +859,7 @@ impl AppState {
 
     /// Check if a file is excluded via directory exclusion. O(1) lookup.
     pub fn is_file_excluded(&self, idx: usize) -> bool {
-        self.excluded_files.get(idx).copied().unwrap_or(false)
+        self.tree.is_excluded(idx)
     }
 
     /// Exclude a directory (hides all files under it, frees their diff cache).
@@ -902,12 +876,10 @@ impl AppState {
         if !self.excluded_dirs.iter().any(|d| d == dir) {
             self.excluded_dirs.push(dir.to_path_buf());
         }
-        // Rebuild bitset and evict diff_cache only for newly-excluded files.
-        for (i, fp) in self.file_pairs.iter().enumerate() {
-            if !self.excluded_files[i] && fp.relative_path.starts_with(dir) {
-                self.excluded_files[i] = true;
-                self.diff_cache.remove(&i);
-            }
+        let under_dir = self.file_pairs.iter().enumerate();
+        let under_dir = under_dir.filter(|(_, fp)| fp.relative_path.starts_with(dir));
+        for i in self.tree.exclude(under_dir.map(|(i, _)| i)) {
+            self.diff_cache.remove(&i);
         }
         // If currently selected file is now excluded, select next visible.
         if self.is_file_excluded(self.selected_file) {
@@ -1242,8 +1214,7 @@ mod tests {
     #[test]
     fn is_file_excluded_matches_prefix() {
         let mut s = make_state(&["src/a.rs", "src/b.rs", "tests/c.rs"]);
-        s.excluded_dirs.push(PathBuf::from("src"));
-        s.rebuild_excluded_files();
+        assert!(s.exclude_dir(Path::new("src")));
         assert!(s.is_file_excluded(0));
         assert!(s.is_file_excluded(1));
         assert!(!s.is_file_excluded(2));
@@ -1252,8 +1223,7 @@ mod tests {
     #[test]
     fn select_next_skips_excluded() {
         let mut s = make_state(&["a.rs", "src/b.rs", "c.rs"]);
-        s.excluded_dirs.push(PathBuf::from("src"));
-        s.rebuild_excluded_files();
+        assert!(s.exclude_dir(Path::new("src")));
         // Start at a.rs (idx 0), next should skip src/b.rs (idx 1) -> c.rs (idx 2)
         s.select_next_file();
         assert_eq!(s.selected_file, 2);
@@ -1262,8 +1232,7 @@ mod tests {
     #[test]
     fn select_prev_skips_excluded() {
         let mut s = make_state(&["a.rs", "src/b.rs", "c.rs"]);
-        s.excluded_dirs.push(PathBuf::from("src"));
-        s.rebuild_excluded_files();
+        assert!(s.exclude_dir(Path::new("src")));
         s.select_file(2);
         // prev from c.rs should skip src/b.rs -> a.rs
         s.select_prev_file();
@@ -1273,8 +1242,7 @@ mod tests {
     #[test]
     fn select_next_wraps_skipping_excluded() {
         let mut s = make_state(&["a.rs", "src/b.rs"]);
-        s.excluded_dirs.push(PathBuf::from("src"));
-        s.rebuild_excluded_files();
+        assert!(s.exclude_dir(Path::new("src")));
         // Next from a.rs should wrap back to a.rs (only non-excluded file)
         s.select_next_file();
         assert_eq!(s.selected_file, 0);
