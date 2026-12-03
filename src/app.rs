@@ -207,6 +207,7 @@ impl Preload {
             .par_iter()
             .map(|p| read_and_diff(p, max_lines))
             .collect();
+        crate::timeline::mark("phase1_done");
 
         let diff_stats: Vec<Option<DiffStat>> = phase1.iter().map(|p| p.stat).collect();
 
@@ -229,6 +230,7 @@ impl Preload {
             }
         }
 
+        crate::timeline::mark("preload_done");
         Self {
             file_pairs,
             settings,
@@ -256,6 +258,7 @@ impl AppState {
         let total_added: usize = diff_stats.iter().flatten().map(|s| s.added).sum();
         let total_deleted: usize = diff_stats.iter().flatten().map(|s| s.deleted).sum();
         let tree = FileTree::new(file_pairs.iter().map(|fp| fp.relative_path.as_path()));
+        crate::timeline::order(tree.files());
         let file_pairs_len = file_pairs.len();
         Self {
             review_state: ReviewState::new(file_pairs_len),
@@ -389,6 +392,7 @@ impl AppState {
         while let Ok(msg) = self.bg_rx.try_recv() {
             match msg {
                 BgMsg::Loaded(idx, data) => {
+                    crate::timeline::landed(idx);
                     had_new = true;
                     self.files_computed += 1;
                     // Don't cache results for excluded files.

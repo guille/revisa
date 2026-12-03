@@ -3,6 +3,7 @@ mod app;
 mod bench;
 mod domain;
 mod highlight;
+mod timeline;
 mod ui;
 
 use clap::{Parser, Subcommand};
@@ -36,6 +37,11 @@ enum Command {
         /// Useful when comparing arbitrary directories (not needed for git difftool).
         #[arg(long)]
         recheck: bool,
+
+        /// (Dev only) Print the startup timeline to stderr. See BENCH.md.
+        #[cfg(feature = "dev-tools")]
+        #[arg(long)]
+        timeline: bool,
     },
     /// Build the syntax highlighting cache.
     ///
@@ -113,6 +119,8 @@ enum Command {
 }
 
 fn main() {
+    #[cfg(feature = "dev-tools")]
+    let t0 = std::time::Instant::now();
     let cli = Cli::parse();
 
     match cli.command {
@@ -121,7 +129,13 @@ fn main() {
             right,
             config,
             recheck,
+            #[cfg(feature = "dev-tools")]
+            timeline,
         } => {
+            #[cfg(feature = "dev-tools")]
+            if timeline {
+                timeline::start(t0);
+            }
             run_diff(left, right, config, recheck);
         }
         Command::BuildCache {
@@ -245,10 +259,15 @@ fn run_diff(left: PathBuf, right: PathBuf, config: Option<PathBuf>, filter_uncha
         std::process::exit(0);
     }
 
+    timeline::mark("walk_done");
     // Both overlap window creation; joined once the window exists.
     let fonts = {
         let face = settings.font.face.clone();
-        std::thread::spawn(move || load_fonts(&face))
+        std::thread::spawn(move || {
+            let fonts = load_fonts(&face);
+            timeline::mark("fonts_done");
+            fonts
+        })
     };
     let preload = {
         let settings = settings.clone();
@@ -266,6 +285,7 @@ fn run_diff(left: PathBuf, right: PathBuf, config: Option<PathBuf>, filter_uncha
         env!("CARGO_PKG_NAME"),
         options,
         Box::new(|cc| {
+            timeline::mark("creator");
             configure_visuals(&cc.egui_ctx, &settings);
             let (fonts, font_variants) = fonts
                 .join()
@@ -274,10 +294,12 @@ fn run_diff(left: PathBuf, right: PathBuf, config: Option<PathBuf>, filter_uncha
                     eprintln!("Error: {e}");
                     std::process::exit(1);
                 });
+            timeline::mark("fonts_joined");
             cc.egui_ctx.set_fonts(fonts);
             let preload = preload
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            timeline::mark("preload_joined");
             let state = app::AppState::new(preload, cc.egui_ctx.clone(), font_variants);
             let auto_diff_mode_pending = state.settings.behavior.default_diff_mode
                 == domain::settings::DiffModePreference::Auto;
@@ -507,6 +529,7 @@ impl eframe::App for RevisaApp {
     fn ui(&mut self, root_ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
         use eframe::egui;
         let ctx = root_ui.ctx().clone();
+        timeline::mark_once("frame1");
 
         // On Wayland with HiDPI, winit reports ppi=1.0 for the first 1-2 frames
         // before the compositor provides the actual value.  Rendering during this
@@ -524,6 +547,7 @@ impl eframe::App for RevisaApp {
             });
             return;
         }
+        timeline::mark_once("content1");
 
         // Derive UI font sizes from the main font size.
         let status_bar_font_size =
@@ -554,6 +578,9 @@ impl eframe::App for RevisaApp {
 
         // Drain background diff computation results.
         self.state.poll_background();
+        if self.state.files_computed >= self.state.file_pairs.len() {
+            timeline::mark_once("all_loaded");
+        }
 
         // Handle global keybinds (always active).
         let mut toggle_picker = false;

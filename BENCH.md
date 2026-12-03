@@ -25,3 +25,29 @@ mise run bench -- --left DIR --right DIR  # external corpus (no rename scoring)
 | `fuzzy[q]` | Quick-picker matching over all paths, ×64 reps. |
 
 The corpus (seeded, reproducible) mixes languages (rs/go/md/yaml/json), sizes (40–1200 lines), and change kinds: modifications, exact renames, near renames (10/30% edits), adds/deletes (some with identical line counts, adversarial for size-based rename pre-filters), a binary pair, and an oversized file (above the generated corpus's own `max_diff_lines` of 4,000; external corpora use the app default). Modifications cycle through edit shapes: `clustered` (1–3 regions), `scattered` (uniform), `appended` (blocks at the end), `header` (top 10% only), and `divergent` (one inserted line that opens a construct the grammar keeps open to EOF, so the parse states never re-converge despite a long equal suffix). Counts multiply with `--scale`; wall times are machine-dependent, counters are not.
+
+## Startup timeline
+
+The bench stages time work in isolation. Ordering questions — which thread the window waits for, when each file's diff reaches the UI — need a real launch:
+
+```
+cargo run --release --features dev-tools -- diff --timeline --left DIR --right DIR
+```
+
+With `--timeline` (dev-tools only) the app prints to stderr, with milliseconds since `main` started:
+
+| Line | When |
+|---|---|
+| `T <ms> walk_done` | Directory scan and pairing finished; the fonts and preload threads start. |
+| `T <ms> fonts_done` | Fonts thread finished. |
+| `T <ms> phase1_done` | Preload thread: every file read and diffed (diff stats complete); file 0's build starts. The gap from `walk_done` also holds the syntax and theme load, which comes first. |
+| `T <ms> preload_done` | Preload thread finished. |
+| `T <ms> creator` | The window exists (eframe calls the app creator). |
+| `T <ms> fonts_joined`, `preload_joined` | The window thread has each thread's result. A join right after the thread's `_done` means the window waited for it. |
+| `T <ms> order <file>…` | File indices in sidebar order. |
+| `T <ms> frame1` | First frame. |
+| `T <ms> content1` | First frame past the scale-factor warm-up, i.e. with content. |
+| `T <ms> L <file>` | That file's background diff was drained by the UI, which is not when it was computed: results ready during the warm-up all show at `content1`, and later ones wait for the next frame, up to the 100 ms repaint coalescing. |
+| `T <ms> all_loaded` | First frame with every file loaded. |
+
+The flag only observes: the app keeps its normal repaint cadence and stays open, so a script has to close it (kill it on `all_loaded`). Times are wall clock and vary run to run; take several launches. The windowless `storm` probe drives the same `AppState` but has no window, fonts or creator, so it cannot stand in for this.
