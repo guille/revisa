@@ -17,3 +17,7 @@ Prefer `mise run build` / `mise run test` over direct `cargo` commands. Build lo
 
 - To reset a persisted `Area` size (e.g. when reopening a widget), use `Area::sizing_pass(true)` on the first frame.
 - `ScrollArea::State` only persists offset and bar visibility, NOT visual size — `auto_shrink` evaluates every frame.
+- kittest (`src/ui/ui_tests.rs`): set visuals in `with_context_setup`; `set_visuals` after build re-enables caret blinking and frames never settle.
+- kittest can't see painter-drawn rows (search panel galleys) via AccessKit; keep interaction tests to widget-based panels.
+- Under egui's embedded fonts the Nerd Font icons panic, so tests use the ASCII icon path.
+- For a pixel-sensitive refactor, use a throwaway snapshot: kittest's `snapshot`/`wgpu` features render headless on lavapipe, deterministically. Bless on the pre-change tree with `threshold = 0`, compare after, don't commit it.
