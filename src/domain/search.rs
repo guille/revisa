@@ -175,7 +175,7 @@ pub struct Group<'a> {
     indices: Range<usize>,
 }
 
-impl<'a> Group<'a> {
+impl Group<'_> {
     pub fn file_index(&self) -> usize {
         self.file.file_index
     }
@@ -188,29 +188,80 @@ impl<'a> Group<'a> {
     pub fn first_index(&self) -> usize {
         self.indices.start
     }
-
-    /// Each match's global index with its result line, which reads the text
-    /// only when asked.
-    pub fn entries(&self) -> impl Iterator<Item = (usize, Entry<'a>)> + use<'a> {
-        let file = self.file;
-        self.indices
-            .clone()
-            .enumerate()
-            .map(move |(i, idx)| (idx, Entry { file, i }))
-    }
 }
 
-/// A match in a [`Group`].
+/// A row of the search sidebar.
+pub enum ResultRow<'a> {
+    /// A file's header.
+    Header { group: Group<'a>, collapsed: bool },
+    /// A match, with its global index and its line.
+    Match {
+        index: usize,
+        line: Option<ResultLine<'a>>,
+    },
+}
+
+/// The search sidebar's rows: each file's header, then its matches unless
+/// the file is collapsed.
 #[derive(Clone, Copy)]
-pub struct Entry<'a> {
-    file: &'a FileMatches,
-    i: usize,
+pub struct ResultRows<'a> {
+    results: &'a SearchResults,
+    collapsed: &'a HashSet<usize>,
 }
 
-impl<'a> Entry<'a> {
-    /// The match's line, read from the text it was found in.
-    pub fn line(self) -> Option<ResultLine<'a>> {
-        self.file.line(self.i)
+/// A group, the rows it spans, and whether it is collapsed to its header.
+struct Span<'a> {
+    group: Group<'a>,
+    rows: Range<usize>,
+    collapsed: bool,
+}
+
+impl<'a> ResultRows<'a> {
+    pub fn len(self) -> usize {
+        self.spans().last().map_or(0, |s| s.rows.end)
+    }
+
+    /// The rows in `rows`, with their row indices.
+    pub fn in_range(self, rows: Range<usize>) -> impl Iterator<Item = (usize, ResultRow<'a>)> {
+        let (start, end) = (rows.start, rows.end);
+        self.spans()
+            .skip_while(move |s| s.rows.end <= start)
+            .take_while(move |s| s.rows.start < end)
+            .flat_map(move |s| {
+                (start.max(s.rows.start)..end.min(s.rows.end)).map(move |row| {
+                    let result_row = match (row - s.rows.start).checked_sub(1) {
+                        None => ResultRow::Header {
+                            group: s.group.clone(),
+                            collapsed: s.collapsed,
+                        },
+                        Some(i) => ResultRow::Match {
+                            index: s.group.indices.start + i,
+                            line: s.group.file.line(i),
+                        },
+                    };
+                    (row, result_row)
+                })
+            })
+    }
+
+    /// The row showing global match `idx`; `None` if its file is collapsed.
+    pub fn row_of(self, idx: usize) -> Option<usize> {
+        let s = self.spans().find(|s| s.group.indices.contains(&idx))?;
+        (!s.collapsed).then(|| s.rows.start + 1 + idx - s.group.indices.start)
+    }
+
+    fn spans(self) -> impl Iterator<Item = Span<'a>> {
+        self.results.groups().scan(0, move |next, group| {
+            let collapsed = self.collapsed.contains(&group.file_index());
+            let len = if collapsed { 1 } else { 1 + group.len() };
+            let rows = *next..*next + len;
+            *next = rows.end;
+            Some(Span {
+                group,
+                rows,
+                collapsed,
+            })
+        })
     }
 }
 
@@ -242,11 +293,11 @@ pub struct SearchState {
     pub pending_dispatch_at: Option<std::time::Instant>,
     /// Whether a background search is currently in flight.
     pub searching: bool,
-    /// Set of file indices whose search result groups are collapsed in the sidebar.
-    pub collapsed_groups: HashSet<usize>,
-    /// When true, the search panel should scroll the current match into view.
-    /// Set by match navigation (Ctrl+Up/Down), consumed by the panel renderer.
-    pub scroll_to_current: bool,
+    /// Files whose result groups are collapsed in the sidebar.
+    collapsed_groups: HashSet<usize>,
+    /// Whether the sidebar should reveal the current match: set by match
+    /// navigation (Ctrl+Up/Down), consumed by [`Self::take_reveal`].
+    scroll_to_current: bool,
 }
 
 impl SearchState {
@@ -351,8 +402,35 @@ impl SearchState {
         !self.results.is_empty()
     }
 
+    #[cfg(test)]
     pub fn results(&self) -> &SearchResults {
         &self.results
+    }
+
+    /// Collapse or expand `file`'s result group.
+    pub fn toggle_group(&mut self, file: usize) {
+        if !self.collapsed_groups.remove(&file) {
+            self.collapsed_groups.insert(file);
+        }
+    }
+
+    /// The match the sidebar should scroll to, once per navigation. Its group
+    /// is expanded so it has a row.
+    pub fn take_reveal(&mut self) -> Option<usize> {
+        if !std::mem::take(&mut self.scroll_to_current) {
+            return None;
+        }
+        let current = self.current()?;
+        self.collapsed_groups.remove(&current.file_index);
+        Some(self.current)
+    }
+
+    /// The sidebar's rows for these results and collapsed groups.
+    pub fn rows(&self) -> ResultRows<'_> {
+        ResultRows {
+            results: &self.results,
+            collapsed: &self.collapsed_groups,
+        }
     }
 
     /// Matches to paint over `data`, the diff of `file_index`. Empty unless
@@ -642,12 +720,7 @@ mod tests {
     fn groups(results: &SearchResults) -> Vec<(usize, Range<usize>)> {
         results
             .groups()
-            .map(|g| {
-                let indices: Vec<_> = g.entries().map(|(idx, _)| idx).collect();
-                assert_eq!(indices.first().copied(), Some(g.first_index()));
-                assert_eq!(indices.len(), g.len());
-                (g.file_index(), g.first_index()..g.first_index() + g.len())
-            })
+            .map(|g| (g.file_index(), g.indices))
             .collect()
     }
 
@@ -717,6 +790,153 @@ mod tests {
         assert_eq!(state.current(), Some(at(1, 0)));
     }
 
+    /// Each row as `(file, None)` for a header or `(file, Some(match))`.
+    fn row_kinds(rows: ResultRows, range: Range<usize>) -> Vec<(usize, (usize, Option<usize>))> {
+        rows.in_range(range)
+            .map(|(r, row)| match row {
+                ResultRow::Header { group, .. } => (r, (group.file_index(), None)),
+                ResultRow::Match { index, .. } => {
+                    let file = rows.results.locate(index).expect("a match").file_index();
+                    (r, (file, Some(index)))
+                }
+            })
+            .collect()
+    }
+
+    /// Files 0, 1, 2 with 2, 1 and 4 matches.
+    fn three_files() -> SearchState {
+        let cache = [
+            (0, same_both_sides(&["x"])),
+            (
+                1,
+                make_diff_data(
+                    vec!["x"],
+                    vec![],
+                    vec![AlignedRow::LeftOnly { left_line: 0 }],
+                ),
+            ),
+            (2, same_both_sides(&["x", "y x"])),
+        ]
+        .into();
+        searched("x", &cache)
+    }
+
+    #[test]
+    fn rows_list_headers_then_matches_unless_collapsed() {
+        let mut state = three_files();
+        let h = |f| (f, None);
+        let m = |f, i| (f, Some(i));
+        let all = [
+            h(0),
+            m(0, 0),
+            m(0, 1),
+            h(1),
+            m(1, 2),
+            h(2),
+            m(2, 3),
+            m(2, 4),
+            m(2, 5),
+            m(2, 6),
+        ];
+        let rows = state.rows();
+        assert_eq!(rows.len(), 10);
+        let indexed = |from: usize, kinds: &[(usize, Option<usize>)]| -> Vec<_> {
+            kinds
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, k)| (from + i, k))
+                .collect()
+        };
+        assert_eq!(row_kinds(rows, 0..10), indexed(0, &all));
+        assert_eq!(
+            row_kinds(rows, 1..3),
+            indexed(1, &all[1..3]),
+            "inside a group"
+        );
+        assert_eq!(
+            row_kinds(rows, 2..6),
+            indexed(2, &all[2..6]),
+            "across groups"
+        );
+        assert_eq!(row_kinds(rows, 3..4), indexed(3, &all[3..4]), "a header");
+        assert_eq!(row_kinds(rows, 4..4), [], "empty range");
+        assert_eq!(
+            row_kinds(rows, 8..20),
+            indexed(8, &all[8..]),
+            "past the end"
+        );
+        assert_eq!(row_kinds(rows, 20..30), [], "wholly past the end");
+        assert_eq!(rows.row_of(0), Some(1));
+        assert_eq!(rows.row_of(4), Some(7));
+        assert_eq!(rows.row_of(7), None, "no such match");
+
+        state.collapsed_groups.insert(0);
+        let rows = state.rows();
+        assert_eq!(rows.len(), 8);
+        assert_eq!(row_kinds(rows, 0..3), indexed(0, &[h(0), h(1), m(1, 2)]));
+        assert_eq!(rows.row_of(1), None, "collapsed");
+        assert_eq!(rows.row_of(2), Some(2));
+
+        state.collapsed_groups.extend([1, 2]);
+        assert_eq!(
+            row_kinds(state.rows(), 0..10),
+            indexed(0, &[h(0), h(1), h(2)])
+        );
+        assert_eq!(SearchState::default().rows().len(), 0);
+    }
+
+    #[test]
+    fn headers_say_whether_they_are_collapsed() {
+        let mut state = three_files();
+        state.toggle_group(1);
+        let collapsed: Vec<_> = state
+            .rows()
+            .in_range(0..state.rows().len())
+            .filter_map(|(_, row)| match row {
+                ResultRow::Header { group, collapsed } => Some((group.file_index(), collapsed)),
+                ResultRow::Match { .. } => None,
+            })
+            .collect();
+        assert_eq!(collapsed, [(0, false), (1, true), (2, false)]);
+        state.toggle_group(1);
+        assert_eq!(state.rows().len(), 10);
+    }
+
+    #[test]
+    fn reveal_expands_the_current_group_once_per_navigation() {
+        let mut state = three_files();
+        assert_eq!(state.take_reveal(), None, "nothing navigated yet");
+        state.toggle_group(2);
+        state.select(3);
+        assert_eq!(state.take_reveal(), None, "a click doesn't reveal");
+        state.next_match();
+        assert_eq!(state.take_reveal(), Some(4));
+        assert_eq!(state.rows().row_of(4), Some(7), "group 2 expanded");
+        assert_eq!(state.take_reveal(), None, "consumed");
+    }
+
+    #[test]
+    fn every_row_is_reachable_alone_and_every_match_finds_its_row() {
+        let mut state = three_files();
+        for collapsed in [vec![], vec![1], vec![0, 2]] {
+            state.collapsed_groups = collapsed.into_iter().collect();
+            let rows = state.rows();
+            let all = row_kinds(rows, 0..rows.len());
+            assert_eq!(all.len(), rows.len());
+            for (r, kind) in &all {
+                assert_eq!(row_kinds(rows, *r..*r + 1), [(*r, *kind)]);
+            }
+            for idx in 0..state.total_matches() {
+                if let Some(r) = rows.row_of(idx) {
+                    assert_eq!(all[r].1.1, Some(idx));
+                } else {
+                    assert!(!all.iter().any(|(_, (_, i))| *i == Some(idx)));
+                }
+            }
+        }
+    }
+
     #[test]
     fn result_lines_read_the_side_they_matched() {
         let data = make_diff_data(
@@ -729,8 +949,14 @@ mod tests {
             ],
         );
         let state = searched("x", &[(0, data)].into());
-        let group = state.results().groups().next().expect("one file matched");
-        let lines: Vec<_> = group.entries().map(|(_, e)| e.line()).collect();
+        let lines: Vec<_> = state
+            .rows()
+            .in_range(0..state.rows().len())
+            .filter_map(|(_, row)| match row {
+                ResultRow::Header { .. } => None,
+                ResultRow::Match { line, .. } => Some(line),
+            })
+            .collect();
         let line = |line_num, text, at| {
             Some(ResultLine {
                 line_num,

@@ -1,8 +1,8 @@
 use crate::app::{AppState, RevealTarget};
-use crate::domain::search::MatchLocation;
+use crate::domain::search::{Group, MatchLocation, ResultLine, ResultRow};
 use eframe::egui;
 
-use super::common::{UI_FONT_RATIO, icon_chevron_down, icon_chevron_right, ns_label};
+use super::common::{RowGrid, UI_FONT_RATIO, icon_chevron_down, icon_chevron_right, ns_label};
 
 /// Color for the match count label.
 const MATCH_COUNT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x8B, 0x94, 0x9E);
@@ -91,7 +91,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
     ui.separator();
     ui.add_space(4.0);
 
-    // Results list — read from cached display model.
     if state.search.query.is_empty() {
         ns_label(
             ui,
@@ -117,239 +116,227 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
         return;
     }
 
-    let current_match_idx = state.search.current_index();
-    let scroll_to_current = state.search.scroll_to_current;
-    // Consume the flag so we only scroll once.
-    state.search.scroll_to_current = false;
-
-    let mut clicked_match: Option<usize> = None; // global match index
-
-    // When navigating to a match, expand its collapsed group.
-    if scroll_to_current && let Some(current) = state.search.current() {
-        state.search.collapsed_groups.remove(&current.file_index);
-    }
-
-    let nf = state.settings.behavior.use_nerdfont_icons;
-    let mut toggle_group: Option<usize> = None;
-
-    egui::ScrollArea::vertical()
+    let reveal = state.search.take_reveal();
+    let current = state.search.current_index();
+    let style = RowStyle {
+        font_size: sidebar_font_size,
+        nerd_font: state.settings.behavior.use_nerdfont_icons,
+    };
+    let rows = state.search.rows();
+    let action = egui::ScrollArea::vertical()
         .auto_shrink([false; 2])
-        .show(ui, |ui| {
-            // Prevent content from expanding the sidebar panel width.
-            ui.set_max_width(ui.available_width());
-            for group in state.search.results().groups() {
-                let file_idx = group.file_index();
-                let is_collapsed = state.search.collapsed_groups.contains(&file_idx);
-
-                // File header — full-width clickable row.
-                let header_height = sidebar_font_size + 8.0;
-                let (header_rect, header_response) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), header_height),
-                    egui::Sense::click(),
-                );
-
-                if ui.is_rect_visible(header_rect) {
-                    // Hover highlight.
-                    if header_response.hovered() {
-                        ui.painter().rect_filled(
-                            header_rect,
-                            0.0,
-                            egui::Color32::from_white_alpha(8),
-                        );
-                    }
-
-                    let is_selected = file_idx == state.selected_file();
-                    let file_color = if is_selected {
-                        egui::Color32::WHITE
-                    } else {
-                        egui::Color32::from_rgb(0xCC, 0xCC, 0xCC)
-                    };
-
-                    // Collapse/expand arrow.
-                    let arrow = if is_collapsed {
-                        icon_chevron_right(nf)
-                    } else {
-                        icon_chevron_down(nf)
-                    };
-                    let arrow_galley = ui.painter().layout_no_wrap(
-                        arrow.to_string(),
-                        egui::FontId::monospace(sidebar_font_size - 1.0),
-                        MATCH_COUNT_COLOR,
-                    );
-                    ui.painter().galley(
-                        egui::pos2(
-                            header_rect.min.x + 4.0,
-                            header_rect.center().y - arrow_galley.size().y / 2.0,
-                        ),
-                        arrow_galley,
-                        MATCH_COUNT_COLOR,
-                    );
-
-                    // File name.
-                    let name_galley = ui.painter().layout_no_wrap(
-                        state.file_pairs[file_idx]
-                            .relative_path
-                            .to_string_lossy()
-                            .into_owned(),
-                        egui::FontId::monospace(sidebar_font_size),
-                        file_color,
-                    );
-                    ui.painter().galley(
-                        egui::pos2(
-                            header_rect.min.x + 18.0,
-                            header_rect.center().y - name_galley.size().y / 2.0,
-                        ),
-                        name_galley,
-                        file_color,
-                    );
-
-                    // Match count (right-aligned).
-                    let count_str = group.len().to_string();
-                    let count_galley = ui.painter().layout_no_wrap(
-                        count_str,
-                        egui::FontId::monospace(sidebar_font_size - 1.0),
-                        MATCH_COUNT_COLOR,
-                    );
-                    ui.painter().galley(
-                        egui::pos2(
-                            header_rect.max.x - count_galley.size().x - 8.0,
-                            header_rect.center().y - count_galley.size().y / 2.0,
-                        ),
-                        count_galley,
-                        MATCH_COUNT_COLOR,
-                    );
-                }
-
-                if header_response.clicked() {
-                    toggle_group = Some(file_idx);
-                    // Clicking an expanded group's header also jumps to its first match.
-                    if !is_collapsed {
-                        clicked_match = Some(group.first_index());
-                    }
-                }
-
-                // Preview lines (only when expanded).
-                if !is_collapsed {
-                    for (match_idx, entry) in group.entries() {
-                        let (rect, response) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), row_height),
-                            egui::Sense::click(),
-                        );
-
-                        let is_current = current_match_idx == Some(match_idx);
-
-                        // Scroll the current match into view when navigating.
-                        if is_current && scroll_to_current {
-                            ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                        }
-
-                        if ui.is_rect_visible(rect)
-                            && let Some(row) = entry.line()
-                        {
-                            if is_current {
-                                ui.painter().rect_filled(rect, 0.0, SELECTED_BG);
-                            } else if response.hovered() {
-                                ui.painter().rect_filled(
-                                    rect,
-                                    0.0,
-                                    egui::Color32::from_rgb(0x2A, 0x2D, 0x2E),
-                                );
-                            }
-
-                            // Line number.
-                            let num_str = format!("{:>5}", row.line_num);
-                            let num_galley = ui.painter().layout_no_wrap(
-                                num_str,
-                                egui::FontId::monospace(sidebar_font_size - 1.0),
-                                LINE_NUM_COLOR,
-                            );
-                            ui.painter().galley(
-                                egui::pos2(
-                                    rect.min.x + 8.0,
-                                    rect.center().y - num_galley.size().y / 2.0,
-                                ),
-                                num_galley,
-                                LINE_NUM_COLOR,
-                            );
-
-                            // Line content with match highlighted.
-                            let text_x = rect.min.x + 52.0;
-                            let text_y = rect.center().y - sidebar_font_size / 2.0;
-
-                            let trimmed_start = row.text.len() - row.text.trim_start().len();
-                            let display_byte_end = trimmed_start
-                                + byte_offset_of_nth_char(
-                                    &row.text[trimmed_start..],
-                                    MAX_PREVIEW_CHARS,
-                                );
-
-                            let match_start =
-                                row.range.start.clamp(trimmed_start, display_byte_end);
-                            let match_end = row.range.end.clamp(trimmed_start, display_byte_end);
-
-                            let default_format = egui::TextFormat {
-                                font_id: egui::FontId::monospace(sidebar_font_size - 1.0),
-                                color: egui::Color32::from_rgb(0xCC, 0xCC, 0xCC),
-                                ..Default::default()
-                            };
-                            let highlight_format = egui::TextFormat {
-                                font_id: egui::FontId::monospace(sidebar_font_size - 1.0),
-                                color: MATCH_TEXT_COLOR,
-                                ..Default::default()
-                            };
-
-                            let mut job = egui::text::LayoutJob::default();
-                            if match_start > trimmed_start {
-                                job.append(
-                                    &row.text[trimmed_start..match_start],
-                                    0.0,
-                                    default_format.clone(),
-                                );
-                            }
-                            if match_end > match_start {
-                                job.append(
-                                    &row.text[match_start..match_end],
-                                    0.0,
-                                    highlight_format,
-                                );
-                            }
-                            if match_end < display_byte_end {
-                                job.append(
-                                    &row.text[match_end..display_byte_end],
-                                    0.0,
-                                    default_format,
-                                );
-                            }
-
-                            let galley = ui.painter().layout_job(job);
-                            ui.painter().galley(
-                                egui::pos2(text_x, text_y),
-                                galley,
-                                egui::Color32::PLACEHOLDER,
-                            );
-                        }
-
-                        if response.clicked() {
-                            clicked_match = Some(match_idx);
-                        }
-                    }
-                }
-
-                ui.add_space(2.0);
+        .show_viewport(ui, |ui, viewport| {
+            let grid = RowGrid::in_ui(ui, row_height);
+            let len = rows.len();
+            ui.set_height(grid.content_height(len));
+            if let Some(row) = reveal.and_then(|idx| rows.row_of(idx)) {
+                ui.scroll_to_rect(grid.slot(row), Some(egui::Align::Center));
             }
-        });
+            let mut action = None;
+            for (i, row) in rows.in_range(grid.visible(viewport.y_range(), len)) {
+                let slot = grid.slot(i);
+                let row_action = match row {
+                    ResultRow::Header { group, collapsed } => {
+                        header_row(ui, slot, state, &group, collapsed, style)
+                    }
+                    ResultRow::Match { index, line } => {
+                        match_row(ui, slot, index, line, current == Some(index), style)
+                    }
+                };
+                action = row_action.or(action);
+            }
+            action
+        })
+        .inner;
 
-    // Process deferred toggle.
-    if let Some(file_idx) = toggle_group
-        && !state.search.collapsed_groups.remove(&file_idx)
-    {
-        state.search.collapsed_groups.insert(file_idx);
-    }
-
-    // Process deferred click.
-    if let Some(m) = clicked_match.and_then(|idx| state.search.select(idx)) {
+    let jump_to = match action {
+        Some(RowAction::Toggle { file, jump_to }) => {
+            state.search.toggle_group(file);
+            jump_to
+        }
+        Some(RowAction::Select(idx)) => Some(idx),
+        None => None,
+    };
+    if let Some(m) = jump_to.and_then(|idx| state.search.select(idx)) {
         navigate_to_match(state, m);
     }
+}
+
+/// What a click in the results asks for, applied once the rows are drawn.
+enum RowAction {
+    /// Collapse or expand `file`'s group, jumping to `jump_to` if given.
+    Toggle { file: usize, jump_to: Option<usize> },
+    /// Focus the match with this global index.
+    Select(usize),
+}
+
+#[derive(Clone, Copy)]
+struct RowStyle {
+    font_size: f32,
+    nerd_font: bool,
+}
+
+fn header_row(
+    ui: &egui::Ui,
+    slot: egui::Rect,
+    state: &AppState,
+    group: &Group,
+    collapsed: bool,
+    style: RowStyle,
+) -> Option<RowAction> {
+    let file = group.file_index();
+    let response = ui.interact(
+        slot,
+        ui.scope_id().with(("header", file)),
+        egui::Sense::click(),
+    );
+    let painter = ui.painter();
+
+    if response.hovered() {
+        painter.rect_filled(slot, 0.0, egui::Color32::from_white_alpha(8));
+    }
+    let file_color = if file == state.selected_file() {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::from_rgb(0xCC, 0xCC, 0xCC)
+    };
+
+    // Collapse/expand arrow.
+    let arrow = if collapsed {
+        icon_chevron_right(style.nerd_font)
+    } else {
+        icon_chevron_down(style.nerd_font)
+    };
+    let arrow_galley = painter.layout_no_wrap(
+        arrow.to_string(),
+        egui::FontId::monospace(style.font_size - 1.0),
+        MATCH_COUNT_COLOR,
+    );
+    painter.galley(
+        egui::pos2(
+            slot.min.x + 4.0,
+            slot.center().y - arrow_galley.size().y / 2.0,
+        ),
+        arrow_galley,
+        MATCH_COUNT_COLOR,
+    );
+
+    // File name.
+    let name_galley = painter.layout_no_wrap(
+        state.file_pairs[file]
+            .relative_path
+            .to_string_lossy()
+            .into_owned(),
+        egui::FontId::monospace(style.font_size),
+        file_color,
+    );
+    painter.galley(
+        egui::pos2(
+            slot.min.x + 18.0,
+            slot.center().y - name_galley.size().y / 2.0,
+        ),
+        name_galley,
+        file_color,
+    );
+
+    // Match count (right-aligned).
+    let count_galley = painter.layout_no_wrap(
+        group.len().to_string(),
+        egui::FontId::monospace(style.font_size - 1.0),
+        MATCH_COUNT_COLOR,
+    );
+    painter.galley(
+        egui::pos2(
+            slot.max.x - count_galley.size().x - 8.0,
+            slot.center().y - count_galley.size().y / 2.0,
+        ),
+        count_galley,
+        MATCH_COUNT_COLOR,
+    );
+
+    // Clicking an expanded group's header also jumps to its first match.
+    response.clicked().then(|| RowAction::Toggle {
+        file,
+        jump_to: (!collapsed).then(|| group.first_index()),
+    })
+}
+
+fn match_row(
+    ui: &egui::Ui,
+    slot: egui::Rect,
+    index: usize,
+    line: Option<ResultLine>,
+    is_current: bool,
+    style: RowStyle,
+) -> Option<RowAction> {
+    let response = ui.interact(
+        slot,
+        ui.scope_id().with(("match", index)),
+        egui::Sense::click(),
+    );
+    let painter = ui.painter();
+
+    if is_current {
+        painter.rect_filled(slot, 0.0, SELECTED_BG);
+    } else if response.hovered() {
+        painter.rect_filled(slot, 0.0, egui::Color32::from_rgb(0x2A, 0x2D, 0x2E));
+    }
+
+    if let Some(row) = line {
+        // Line number.
+        let num_galley = painter.layout_no_wrap(
+            format!("{:>5}", row.line_num),
+            egui::FontId::monospace(style.font_size - 1.0),
+            LINE_NUM_COLOR,
+        );
+        painter.galley(
+            egui::pos2(
+                slot.min.x + 8.0,
+                slot.center().y - num_galley.size().y / 2.0,
+            ),
+            num_galley,
+            LINE_NUM_COLOR,
+        );
+
+        // Line content with match highlighted.
+        let trimmed_start = row.text.len() - row.text.trim_start().len();
+        let display_byte_end =
+            trimmed_start + byte_offset_of_nth_char(&row.text[trimmed_start..], MAX_PREVIEW_CHARS);
+        let match_start = row.range.start.clamp(trimmed_start, display_byte_end);
+        let match_end = row.range.end.clamp(trimmed_start, display_byte_end);
+
+        let default_format = egui::TextFormat {
+            font_id: egui::FontId::monospace(style.font_size - 1.0),
+            color: egui::Color32::from_rgb(0xCC, 0xCC, 0xCC),
+            ..Default::default()
+        };
+        let highlight_format = egui::TextFormat {
+            color: MATCH_TEXT_COLOR,
+            ..default_format.clone()
+        };
+
+        let mut job = egui::text::LayoutJob::default();
+        if match_start > trimmed_start {
+            job.append(
+                &row.text[trimmed_start..match_start],
+                0.0,
+                default_format.clone(),
+            );
+        }
+        if match_end > match_start {
+            job.append(&row.text[match_start..match_end], 0.0, highlight_format);
+        }
+        if match_end < display_byte_end {
+            job.append(&row.text[match_end..display_byte_end], 0.0, default_format);
+        }
+        painter.galley(
+            egui::pos2(slot.min.x + 52.0, slot.center().y - style.font_size / 2.0),
+            painter.layout_job(job),
+            egui::Color32::PLACEHOLDER,
+        );
+    }
+
+    response.clicked().then_some(RowAction::Select(index))
 }
 
 /// Navigate to a search match: switch file if needed, unfold, scroll.

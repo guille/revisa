@@ -438,3 +438,165 @@ fn a_row_without_stats_does_not_widen_the_panel() {
         });
     assert_eq!(widths.fold(0.0, f32::max), 300.0);
 }
+
+/// `a.txt` with 300 added lines `hit 000`.. and `b.txt` with one, searched
+/// for "hit" in the search panel.
+fn search_harness<'a>() -> (tempfile::TempDir, Harness<'a, AppState>) {
+    use crate::domain::search::{FileMatches, SearchResults, SearchableFileData};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (left, right) = (dir.path().join("left"), dir.path().join("right"));
+    std::fs::create_dir_all(&left).expect("mkdir");
+    std::fs::create_dir_all(&right).expect("mkdir");
+    let lines = (0..300).map(|i| format!("hit {i:03}")).collect::<Vec<_>>();
+    let lines = lines.join("\n");
+    std::fs::write(right.join("a.txt"), lines).expect("write");
+    std::fs::write(right.join("b.txt"), "hit b\n").expect("write");
+    let mut state = load(&left, &right);
+    state.search.query = "hit".into();
+    let files = state
+        .diff_cache
+        .iter()
+        .map(|(&i, d)| FileMatches::search(i, SearchableFileData::from_diff_data(d), "hit"))
+        .collect();
+    state
+        .search
+        .apply_background_results("hit", SearchResults::new(files), |_| false);
+    let harness = harness(state, |ui, state| {
+        crate::ui::search_panel::show(ui, state, false);
+    });
+    (dir, harness)
+}
+
+/// Where `text` was painted in the last frame, if it was.
+fn painted(harness: &Harness<'_, AppState>, text: &str) -> Option<egui::Rect> {
+    harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()))
+            }
+            _ => None,
+        })
+}
+
+fn click_at(harness: &mut Harness<'_, AppState>, pos: egui::Pos2) {
+    harness.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    harness.run();
+}
+
+#[test]
+fn clicking_a_search_result_selects_it() {
+    let (_dir, mut harness) = search_harness();
+    let row = painted(&harness, "hit 003").expect("row drawn");
+    click_at(&mut harness, row.center());
+    assert_eq!(harness.state().search.current_index(), Some(3));
+    assert!(
+        painted(&harness, "hit 299").is_none(),
+        "rows below the viewport are culled"
+    );
+}
+
+#[test]
+fn collapsing_a_search_group_moves_the_next_up() {
+    let (_dir, mut harness) = search_harness();
+    let row = |h: &Harness<'_, AppState>, text| painted(h, text).expect(text).top();
+    let pitch = row(&harness, "hit 001") - row(&harness, "hit 000");
+    let a = painted(&harness, "a.txt").expect("header drawn");
+    assert!(painted(&harness, "b.txt").is_none(), "far below");
+    click_at(&mut harness, a.center());
+    assert!(painted(&harness, "hit 000").is_none(), "a.txt collapsed");
+    assert_eq!(row(&harness, "b.txt") - a.top(), pitch);
+}
+
+#[test]
+fn navigating_to_a_far_search_result_centres_it() {
+    let (_dir, mut harness) = search_harness();
+    harness.state_mut().search.select(149);
+    harness.state_mut().search.next_match();
+    harness.run();
+    let centre = painted(&harness, "hit 150")
+        .expect("scrolled into view")
+        .center()
+        .y;
+    let (above, below) = (0..300)
+        .filter_map(|i| painted(&harness, &format!("hit {i:03}")))
+        .fold((0, 0), |(above, below), r| {
+            let y = r.center().y;
+            (
+                above + usize::from(y < centre),
+                below + usize::from(y > centre),
+            )
+        });
+    assert!(
+        above > 3 && above.abs_diff(below) <= 1,
+        "{above} above, {below} below"
+    );
+}
+
+#[test]
+fn a_search_row_cut_by_the_viewport_edge_is_still_clickable() {
+    let (_dir, mut harness) = search_harness();
+    let first = painted(&harness, "a.txt").expect("header drawn");
+    harness.hover_at(painted(&harness, "hit 005").expect("row drawn").center());
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -6.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Trackpad,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+    let cut = painted(&harness, "a.txt").expect("header still drawn");
+    assert_eq!(cut.top(), first.top() - 6.0, "header partly scrolled out");
+    click_at(&mut harness, egui::pos2(cut.center().x, cut.bottom() - 1.0));
+    assert!(painted(&harness, "hit 000").is_none(), "a.txt collapsed");
+}
+
+#[test]
+fn clicking_an_expanded_header_jumps_to_its_first_result() {
+    let (_dir, mut harness) = search_harness();
+    harness.state_mut().search.select(5);
+    let a = painted(&harness, "a.txt").expect("header drawn");
+    click_at(&mut harness, a.center());
+    assert_eq!(harness.state().search.current_index(), Some(0));
+    assert!(painted(&harness, "hit 000").is_none(), "a.txt collapsed");
+}
+
+#[test]
+fn navigating_into_a_collapsed_group_expands_it() {
+    let (_dir, mut harness) = search_harness();
+    let a = painted(&harness, "a.txt").expect("header drawn");
+    click_at(&mut harness, a.center());
+    assert!(painted(&harness, "hit 001").is_none(), "a.txt collapsed");
+    harness.state_mut().search.next_match();
+    harness.run();
+    assert!(painted(&harness, "hit 001").is_some(), "a.txt expanded");
+}
+
+#[test]
+fn only_visible_search_rows_become_widgets() {
+    let (_dir, harness) = search_harness();
+    let widgets = harness.query_all(egui_kittest::kittest::By::new()).count();
+    assert!(widgets < 60, "{widgets} widgets for 301 result rows");
+}
+
+#[test]
+fn clicking_a_collapsed_header_expands_without_jumping() {
+    let (_dir, mut harness) = search_harness();
+    let a = painted(&harness, "a.txt").expect("header drawn");
+    click_at(&mut harness, a.center());
+    harness.state_mut().search.select(300); // b.txt's match
+    click_at(&mut harness, a.center());
+    assert!(painted(&harness, "hit 000").is_some(), "a.txt expanded");
+    assert_eq!(harness.state().search.current_index(), Some(300));
+}

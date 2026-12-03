@@ -7,7 +7,7 @@ use eframe::egui;
 use std::sync::Arc;
 
 use super::common::{
-    COLOR_ADDED, COLOR_DELETED, COLOR_PERMISSION, icon_dir_collapsed, icon_dir_expanded,
+    COLOR_ADDED, COLOR_DELETED, COLOR_PERMISSION, RowGrid, icon_dir_collapsed, icon_dir_expanded,
     kind_symbol_colored, ns_label,
 };
 
@@ -186,52 +186,10 @@ impl RowStyle {
             font_size,
         }
     }
-}
 
-/// Where rows go: row `i` fills `slot(i)`, one pitch below row `i - 1`.
-struct RowGrid {
-    origin: egui::Pos2,
-    width: f32,
-    slot_height: f32,
-    pitch: f32,
-}
-
-/// Space below the last row, so it doesn't bleed into the status bar.
-const BOTTOM_PAD: f32 = 8.0;
-
-impl RowGrid {
     /// The checkbox is `interact_size.y` tall, so no slot is shorter.
-    fn new(
-        origin: egui::Pos2,
-        width: f32,
-        style: RowStyle,
-        spacing: &egui::style::Spacing,
-    ) -> Self {
-        let slot_height = style.content_height.max(spacing.interact_size.y);
-        Self {
-            origin,
-            width,
-            slot_height,
-            pitch: slot_height + spacing.item_spacing.y,
-        }
-    }
-
-    fn slot(&self, i: usize) -> egui::Rect {
-        egui::Rect::from_min_size(
-            self.origin + egui::vec2(0.0, i as f32 * self.pitch),
-            egui::vec2(self.width, self.slot_height),
-        )
-    }
-
-    /// The rows overlapping `view`, given relative to `origin`.
-    fn visible(&self, view: egui::Rangef, len: usize) -> std::ops::Range<usize> {
-        let first = ((view.min / self.pitch).floor().max(0.0) as usize).min(len);
-        let end = ((view.max / self.pitch).ceil().max(0.0) as usize).clamp(first, len);
-        first..end
-    }
-
-    fn content_height(&self, len: usize) -> f32 {
-        self.pitch * len as f32 + BOTTOM_PAD
+    fn slot_height(self, spacing: &egui::style::Spacing) -> f32 {
+        self.content_height.max(spacing.interact_size.y)
     }
 }
 
@@ -252,12 +210,7 @@ fn rows(ui: &mut egui::Ui, state: &AppState, style: RowStyle) -> Option<RowActio
     egui::ScrollArea::vertical()
         .auto_shrink([false; 2])
         .show_viewport(ui, |ui, viewport| {
-            let grid = RowGrid::new(
-                ui.max_rect().left_top(),
-                ui.max_rect().width(),
-                style,
-                ui.spacing(),
-            );
+            let grid = RowGrid::in_ui(ui, style.slot_height(ui.spacing()));
             ui.set_height(grid.content_height(flat.len()));
             if let Some(i) = scroll_to {
                 ui.scroll_to_rect(grid.slot(i), Some(egui::Align::Center));
@@ -598,51 +551,17 @@ fn stat_texts(ui: &egui::Ui, stats: Stats, font_size: f32) -> [Option<PaintedTex
 
 #[cfg(test)]
 mod tests {
-    use super::{RowGrid, RowStyle, RowSummary, Stats};
+    use super::{RowStyle, RowSummary, Stats};
     use crate::domain::diff::DiffStat;
     use crate::domain::file_pair::FileChangeKind::{Added, Modified};
-    use eframe::egui::{Rangef, pos2, style::Spacing};
+    use eframe::egui::style::Spacing;
 
     #[test]
-    fn row_grid_slots_and_visible_range() {
-        // Default spacing: 20px interact height, 3px between rows.
-        let grid = RowGrid::new(
-            pos2(10.0, 100.0),
-            300.0,
-            RowStyle::for_font(12.0),
-            &Spacing::default(),
-        );
-        assert_eq!(grid.slot(1).min.y - grid.slot(0).min.y, 23.0);
-        assert_eq!(grid.slot(2).min, pos2(10.0, 146.0));
-        assert_eq!(grid.slot(2).height(), 20.0);
-        assert_eq!(grid.content_height(10), 238.0);
-        let big = RowGrid::new(
-            pos2(0.0, 0.0),
-            1.0,
-            RowStyle::for_font(24.0),
-            &Spacing::default(),
-        );
-        assert_eq!(
-            big.slot(1).min.y,
-            34.0,
-            "content taller than interact height"
-        );
-
-        let rows = |min, max, len| grid.visible(Rangef::new(min, max), len);
-        assert_eq!(rows(0.0, 400.0, 0), 0..0, "empty list");
-        assert_eq!(rows(0.0, 400.0, 5), 0..5, "shorter than the viewport");
-        assert_eq!(
-            rows(30.0, 100.0, 50),
-            1..5,
-            "partly visible rows at both ends"
-        );
-        assert_eq!(
-            rows(46.0, 92.0, 50),
-            2..4,
-            "a row starting at the bottom edge is out"
-        );
-        assert_eq!(rows(-50.0, 100.0, 50), 0..5, "overscroll above the top");
-        assert_eq!(rows(2000.0, 2300.0, 10), 10..10, "viewport past the end");
+    fn slots_are_never_shorter_than_the_checkbox() {
+        // Default spacing: 20px interact height.
+        let spacing = Spacing::default();
+        assert_eq!(RowStyle::for_font(12.0).slot_height(&spacing), 20.0);
+        assert_eq!(RowStyle::for_font(24.0).slot_height(&spacing), 31.0);
     }
 
     #[test]

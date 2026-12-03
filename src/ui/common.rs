@@ -190,9 +190,88 @@ pub fn collapse_path(path: &str, max_width: f32, char_width: f32) -> Vec<(String
     result
 }
 
+/// Where rows of a virtualized list go: row `i` fills `slot(i)`, one pitch
+/// below row `i - 1`.
+pub struct RowGrid {
+    origin: egui::Pos2,
+    width: f32,
+    slot_height: f32,
+    pitch: f32,
+}
+
+/// Space below the last row, so it doesn't bleed into the status bar.
+const BOTTOM_PAD: f32 = 8.0;
+
+impl RowGrid {
+    fn new(origin: egui::Pos2, width: f32, slot_height: f32, gap: f32) -> Self {
+        Self {
+            origin,
+            width,
+            slot_height,
+            pitch: slot_height + gap,
+        }
+    }
+
+    /// A grid filling `ui`'s width, rows spaced by its item spacing.
+    pub fn in_ui(ui: &egui::Ui, slot_height: f32) -> Self {
+        let rect = ui.max_rect();
+        Self::new(
+            rect.left_top(),
+            rect.width(),
+            slot_height,
+            ui.spacing().item_spacing.y,
+        )
+    }
+
+    pub fn slot(&self, i: usize) -> egui::Rect {
+        egui::Rect::from_min_size(
+            self.origin + egui::vec2(0.0, i as f32 * self.pitch),
+            egui::vec2(self.width, self.slot_height),
+        )
+    }
+
+    /// The rows overlapping `view`, given relative to `origin`.
+    pub fn visible(&self, view: egui::Rangef, len: usize) -> std::ops::Range<usize> {
+        let first = ((view.min / self.pitch).floor().max(0.0) as usize).min(len);
+        let end = ((view.max / self.pitch).ceil().max(0.0) as usize).clamp(first, len);
+        first..end
+    }
+
+    pub fn content_height(&self, len: usize) -> f32 {
+        self.pitch * len as f32 + BOTTOM_PAD
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_grid_slots_and_visible_range() {
+        use egui::{Rangef, pos2};
+        let grid = RowGrid::new(pos2(10.0, 100.0), 300.0, 20.0, 3.0);
+        assert_eq!(grid.slot(1).min.y - grid.slot(0).min.y, 23.0);
+        assert_eq!(grid.slot(2).min, pos2(10.0, 146.0));
+        assert_eq!(grid.slot(2).height(), 20.0);
+        assert_eq!(grid.slot(2).width(), 300.0);
+        assert_eq!(grid.content_height(10), 238.0);
+
+        let rows = |min, max, len| grid.visible(Rangef::new(min, max), len);
+        assert_eq!(rows(0.0, 400.0, 0), 0..0, "empty list");
+        assert_eq!(rows(0.0, 400.0, 5), 0..5, "shorter than the viewport");
+        assert_eq!(
+            rows(30.0, 100.0, 50),
+            1..5,
+            "partly visible rows at both ends"
+        );
+        assert_eq!(
+            rows(46.0, 92.0, 50),
+            2..4,
+            "a row starting at the bottom edge is out"
+        );
+        assert_eq!(rows(-50.0, 100.0, 50), 0..5, "overscroll above the top");
+        assert_eq!(rows(2000.0, 2300.0, 10), 10..10, "viewport past the end");
+    }
 
     #[test]
     fn test_collapse_path_fits() {
