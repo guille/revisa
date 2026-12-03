@@ -406,7 +406,7 @@ fn render_file_row_inner(
 
     // Review checkbox.
     let mut reviewed_mut = reviewed;
-    let cb_response = ui.checkbox(&mut reviewed_mut, "");
+    let cb_response = ui.add(egui::Checkbox::without_text(&mut reviewed_mut));
     let cb_clicked = cb_response.changed();
     if cb_response.has_focus() {
         cb_response.surrender_focus();
