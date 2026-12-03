@@ -1,10 +1,14 @@
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 use syntect::highlighting::{
-    Color as SyntectColor, FontStyle as SyntectFontStyle, HighlightIterator, HighlightState,
-    Highlighter as ThemeHighlighter, Style as SyntectStyle, Theme, ThemeSet,
+    Color as SyntectColor, FontStyle as SyntectFontStyle, Highlighter as ThemeHighlighter,
+    Style as SyntectStyle, Theme, ThemeSet,
 };
-use syntect::parsing::{ParseState, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet};
+use syntect::parsing::{
+    BasicScopeStackOp, ParseState, Scope, ScopeError, ScopeStack, ScopeStackOp, SyntaxReference,
+    SyntaxSet,
+};
 
 pub mod cache;
 
@@ -179,60 +183,103 @@ struct Pending<'a> {
 #[derive(Clone)]
 struct Cursor<'a> {
     parse: Option<ParseState>,
-    highlight: HighlightState,
+    colour: Colour,
     lines_parsed: usize,
     pending: Vec<Pending<'a>>,
 }
 
 impl Cursor<'_> {
-    fn new(syntax: &SyntaxReference, theme: &ThemeHighlighter) -> Self {
+    fn new(syntax: &SyntaxReference, styler: &Styler) -> Self {
         Self {
             parse: Some(ParseState::new(syntax)),
-            highlight: HighlightState::new(theme, ScopeStack::new()),
+            colour: Colour {
+                path: ScopeStack::new(),
+                styles: vec![(0, styler.theme.get_default())],
+            },
             lines_parsed: 0,
             pending: Vec::new(),
         }
     }
 
     /// Colour every pending row into `out`, in order.
-    fn flush(
-        &mut self,
-        theme: &ThemeHighlighter,
-        buf: &mut String,
-        out: &mut Vec<Vec<SyntaxSpan>>,
-    ) {
+    fn flush(&mut self, styler: &mut Styler, out: &mut Vec<Vec<SyntaxSpan>>) {
         for row in self.pending.drain(..) {
             out.push(match row.ops {
-                Some(ops) => colour_row(theme, &mut self.highlight, row.text, &ops, buf),
+                Some(ops) => self.colour.row(styler, row.text, &ops),
                 None => Vec::new(),
             });
         }
     }
 }
 
-fn colour_row(
-    theme: &ThemeHighlighter,
-    state: &mut HighlightState,
-    line: &str,
-    ops: &[(usize, ScopeStackOp)],
-    buf: &mut String,
-) -> Vec<SyntaxSpan> {
-    buf.clear();
-    buf.push_str(line);
-    buf.push('\n');
-    let mut offset = 0;
-    HighlightIterator::new(state, ops, buf, theme)
-        .filter_map(|(style, text)| {
-            // Trim the trailing newline we added.
-            let len = text.len().min(line.len().saturating_sub(offset));
-            let span = SyntaxSpan {
-                range: offset..offset + len,
-                style,
-            };
-            offset += text.len();
-            (len > 0).then_some(span)
+/// Resolves styles for scope stacks, memoised by `(parent stack id, pushed
+/// scope)` so a push is usually a lookup. Ids mean nothing outside one memo.
+struct Styler<'t> {
+    theme: ThemeHighlighter<'t>,
+    memo: HashMap<(u32, Scope), (u32, SyntectStyle)>,
+}
+
+impl<'t> Styler<'t> {
+    fn new(theme: &'t Theme) -> Self {
+        Self {
+            theme: ThemeHighlighter::new(theme),
+            memo: HashMap::new(),
+        }
+    }
+}
+
+/// The scope stack between rows, with each depth's memo id and style. Mirrors
+/// syntect's `HighlightState`.
+#[derive(Clone)]
+struct Colour {
+    path: ScopeStack,
+    styles: Vec<(u32, SyntectStyle)>,
+}
+
+impl Colour {
+    /// Same spans as syntect's `HighlightIterator`, which ends the row at the
+    /// first op that fails to apply.
+    fn row(
+        &mut self,
+        styler: &mut Styler,
+        line: &str,
+        ops: &[(usize, ScopeStackOp)],
+    ) -> Vec<SyntaxSpan> {
+        // Ops index the line with its newline.
+        let eol = (line.len() + 1, ScopeStackOp::Noop);
+        let mut spans = Vec::new();
+        let mut pos = 0;
+        for (end, op) in ops.iter().chain([&eol]) {
+            let style = self.styles.last().map_or_default(|&(_, style)| style);
+            if self.apply(styler, op).is_err() {
+                break;
+            }
+            let range = pos..(*end).min(line.len());
+            if !range.is_empty() {
+                spans.push(SyntaxSpan { range, style });
+            }
+            pos = *end;
+        }
+        spans
+    }
+
+    fn apply(&mut self, styler: &mut Styler, op: &ScopeStackOp) -> Result<(), ScopeError> {
+        let Self { path, styles } = self;
+        path.apply_with_hook(op, |basic, stack| match basic {
+            BasicScopeStackOp::Push(scope) => {
+                let parent = styles.last().map_or(u32::MAX, |&(id, _)| id);
+                let next = styler.memo.len() as u32 + 1;
+                let entry = *styler
+                    .memo
+                    .entry((parent, scope))
+                    .or_insert_with(|| (next, styler.theme.style_for_stack(stack)));
+                styles.push(entry);
+            }
+            BasicScopeStackOp::Pop => {
+                styles.pop();
+            }
         })
-        .collect()
+    }
 }
 
 /// Global highlighting resources (loaded once).
@@ -291,7 +338,8 @@ impl Highlighter {
     /// unshared-state reference it is checked against.
     #[cfg(any(test, feature = "dev-tools"))]
     pub fn highlight_file(&self, content: &str, filename: &str) -> HighlightedFile {
-        self.highlight_with(self.detect_syntax(filename, content), content)
+        let mut styler = Styler::new(&self.theme);
+        self.highlight_with(&mut styler, self.detect_syntax(filename, content), content)
     }
 
     /// Highlight both sides of a diff, parsing their common leading lines once.
@@ -312,10 +360,11 @@ impl Highlighter {
         let old_syntax = self.detect_syntax(old_filename, old_content);
         let new_syntax = self.detect_syntax(new_filename, new_content);
 
+        let mut styler = Styler::new(&self.theme);
         if shared_prefix == 0 || !std::ptr::eq(old_syntax, new_syntax) {
             return (
-                self.highlight_with(old_syntax, old_content),
-                self.highlight_with(new_syntax, new_content),
+                self.highlight_with(&mut styler, old_syntax, old_content),
+                self.highlight_with(&mut styler, new_syntax, new_content),
             );
         }
 
@@ -329,12 +378,11 @@ impl Highlighter {
             .take(shared_prefix)
             .take_while(|(a, b)| a == b)
             .count();
-        let theme = ThemeHighlighter::new(&self.theme);
         let mut buf = String::with_capacity(256);
-        let mut old_cursor = Cursor::new(old_syntax, &theme);
+        let mut old_cursor = Cursor::new(old_syntax, &styler);
         let mut old_out = Vec::with_capacity(old_lines.len());
         self.parse_into(
-            &theme,
+            &mut styler,
             &mut old_cursor,
             &old_lines[..split],
             &mut buf,
@@ -346,21 +394,21 @@ impl Highlighter {
         let mut new_cursor = old_cursor.clone();
         let mut new_out = old_out.clone();
         self.parse_into(
-            &theme,
+            &mut styler,
             &mut old_cursor,
             &old_lines[split..],
             &mut buf,
             &mut old_out,
         );
         self.parse_into(
-            &theme,
+            &mut styler,
             &mut new_cursor,
             &new_lines[split..],
             &mut buf,
             &mut new_out,
         );
-        old_cursor.flush(&theme, &mut buf, &mut old_out);
-        new_cursor.flush(&theme, &mut buf, &mut new_out);
+        old_cursor.flush(&mut styler, &mut old_out);
+        new_cursor.flush(&mut styler, &mut new_out);
 
         (
             HighlightedFile { lines: old_out },
@@ -368,14 +416,18 @@ impl Highlighter {
         )
     }
 
-    fn highlight_with(&self, syntax: &SyntaxReference, content: &str) -> HighlightedFile {
+    fn highlight_with(
+        &self,
+        styler: &mut Styler,
+        syntax: &SyntaxReference,
+        content: &str,
+    ) -> HighlightedFile {
         let lines: Vec<&str> = content.lines().collect();
-        let theme = ThemeHighlighter::new(&self.theme);
-        let mut cursor = Cursor::new(syntax, &theme);
+        let mut cursor = Cursor::new(syntax, styler);
         let mut buf = String::with_capacity(256);
         let mut out = Vec::with_capacity(lines.len());
-        self.parse_into(&theme, &mut cursor, &lines, &mut buf, &mut out);
-        cursor.flush(&theme, &mut buf, &mut out);
+        self.parse_into(styler, &mut cursor, &lines, &mut buf, &mut out);
+        cursor.flush(styler, &mut out);
         HighlightedFile { lines: out }
     }
 
@@ -383,7 +435,7 @@ impl Highlighter {
     /// once no `fail` can rewrite it. Call [`Cursor::flush`] after the last line.
     fn parse_into<'a>(
         &self,
-        theme: &ThemeHighlighter,
+        styler: &mut Styler,
         cursor: &mut Cursor<'a>,
         lines: &[&'a str],
         buf: &mut String,
@@ -434,7 +486,7 @@ impl Highlighter {
                 Some(state) => !state.is_speculative() && cursor.pending.len() >= COLOUR_BATCH,
             };
             if flush_now {
-                cursor.flush(theme, buf, out);
+                cursor.flush(styler, out);
             }
         }
     }
@@ -803,11 +855,11 @@ mod tests {
     #[test]
     fn test_highlight_eof_while_speculative() {
         let h = Highlighter::new(None);
-        let theme = ThemeHighlighter::new(&h.theme);
+        let mut styler = Styler::new(&h.theme);
         let lines = ["const f = (", "  a,", "  b"];
-        let mut cursor = Cursor::new(h.detect_syntax("x.ts", ""), &theme);
+        let mut cursor = Cursor::new(h.detect_syntax("x.ts", ""), &styler);
         let (mut buf, mut out) = (String::new(), Vec::new());
-        h.parse_into(&theme, &mut cursor, &lines, &mut buf, &mut out);
+        h.parse_into(&mut styler, &mut cursor, &lines, &mut buf, &mut out);
         assert!(
             cursor
                 .parse
@@ -815,9 +867,90 @@ mod tests {
                 .is_some_and(ParseState::is_speculative)
         );
         assert_eq!((out.len(), cursor.pending.len()), (0, 3));
-        cursor.flush(&theme, &mut buf, &mut out);
+        cursor.flush(&mut styler, &mut out);
         assert_eq!(out.len(), 3);
         assert!(out.iter().all(|row| !row.is_empty()));
+    }
+
+    /// The memoised colour pass gives the same spans as syntect's own.
+    #[test]
+    fn test_highlight_matches_syntect_colouring() {
+        use syntect::highlighting::{HighlightIterator, HighlightState};
+
+        let h = Highlighter::new(None);
+        let theme = ThemeHighlighter::new(&h.theme);
+        for (name, content) in [
+            ("app.rs", include_str!("../app.rs")),
+            (
+                "x.md",
+                "# Title\n\nSome *emphasis* and `code`.\n\n- item\n  1. nested\n\n```rust\nfn main() {}\n```\n",
+            ),
+            ("ci.yaml", include_str!("../../.github/workflows/ci.yaml")),
+        ] {
+            let mut parse = ParseState::new(h.detect_syntax(name, content));
+            let mut state = HighlightState::new(&theme, ScopeStack::new());
+            let expected: Vec<Vec<SyntaxSpan>> = content
+                .lines()
+                .map(|line| {
+                    let text = format!("{line}\n");
+                    let parsed = parse.parse_line(&text, &h.syntax_set).expect("parse");
+                    assert!(parsed.replayed.is_empty(), "{name}: needs corrections");
+                    let mut pos = 0;
+                    HighlightIterator::new(&mut state, &parsed.ops, &text, &theme)
+                        .filter_map(|(style, piece)| {
+                            let range = pos..(pos + piece.len()).min(line.len());
+                            pos += piece.len();
+                            (!range.is_empty()).then_some(SyntaxSpan { range, style })
+                        })
+                        .collect()
+                })
+                .collect();
+            assert_eq!(h.highlight_file(content, name).lines, expected, "{name}");
+        }
+    }
+
+    /// Stack edge cases real grammars rarely reach: clear/restore, popping
+    /// past the bottom, and a restore with nothing cleared (an apply error).
+    #[test]
+    fn test_colour_row_matches_syntect_on_stack_edge_cases() {
+        use syntect::highlighting::{HighlightIterator, HighlightState};
+        use syntect::parsing::ClearAmount;
+
+        let h = Highlighter::new(None);
+        let theme = ThemeHighlighter::new(&h.theme);
+        let scope = |s| ScopeStackOp::Push(Scope::new(s).expect("scope"));
+        let line = "let x = \"s\";";
+        let rows = [
+            vec![
+                (0, scope("source.rust")),
+                (4, scope("variable.other.rust")),
+                (5, ScopeStackOp::Clear(ClearAmount::TopN(1))),
+                (8, scope("string.quoted.double.rust")),
+                (11, ScopeStackOp::Restore),
+            ],
+            vec![(2, ScopeStackOp::Pop(99)), (6, scope("comment.line.rust"))],
+            vec![
+                (3, ScopeStackOp::Pop(1)),
+                (5, ScopeStackOp::Restore),
+                (9, scope("keyword")),
+            ],
+        ];
+
+        let mut styler = Styler::new(&h.theme);
+        let mut colour = Cursor::new(h.detect_syntax("x.rs", ""), &styler).colour;
+        let mut state = HighlightState::new(&theme, ScopeStack::new());
+        let text = format!("{line}\n");
+        for ops in &rows {
+            let mut pos = 0;
+            let expected: Vec<SyntaxSpan> = HighlightIterator::new(&mut state, ops, &text, &theme)
+                .filter_map(|(style, piece)| {
+                    let range = pos..(pos + piece.len()).min(line.len());
+                    pos += piece.len();
+                    (!range.is_empty()).then_some(SyntaxSpan { range, style })
+                })
+                .collect();
+            assert_eq!(colour.row(&mut styler, line, ops), expected, "{ops:?}");
+        }
     }
 
     /// Outside a branch, rows are coloured once a batch is final; no more
@@ -825,15 +958,15 @@ mod tests {
     #[test]
     fn test_highlight_holds_at_most_a_batch_outside_branches() {
         let h = Highlighter::new(None);
-        let theme = ThemeHighlighter::new(&h.theme);
+        let mut styler = Styler::new(&h.theme);
         let content = "fn a() {}\n".repeat(3 * COLOUR_BATCH + 1);
         let lines: Vec<&str> = content.lines().collect();
-        let mut cursor = Cursor::new(h.detect_syntax("x.rs", ""), &theme);
+        let mut cursor = Cursor::new(h.detect_syntax("x.rs", ""), &styler);
         let (mut buf, mut out) = (String::new(), Vec::new());
-        h.parse_into(&theme, &mut cursor, &lines, &mut buf, &mut out);
+        h.parse_into(&mut styler, &mut cursor, &lines, &mut buf, &mut out);
         assert!(cursor.pending.len() < COLOUR_BATCH);
         assert_eq!(out.len() + cursor.pending.len(), lines.len());
-        cursor.flush(&theme, &mut buf, &mut out);
+        cursor.flush(&mut styler, &mut out);
         assert_eq!(out, h.highlight_file(&content, "x.rs").lines);
     }
 
