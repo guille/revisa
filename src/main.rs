@@ -252,7 +252,11 @@ fn run_diff(left: PathBuf, right: PathBuf, config: Option<PathBuf>, filter_uncha
             .collect(),
     );
 
-    // Overlaps window creation; joined once the window exists.
+    // Both overlap window creation; joined once the window exists.
+    let fonts = {
+        let face = settings.font.face.clone();
+        std::thread::spawn(move || load_fonts(&face))
+    };
     let preload = {
         let settings = settings.clone();
         std::thread::spawn(move || app::Preload::new(file_pairs, theme_path.as_deref(), settings))
@@ -270,7 +274,14 @@ fn run_diff(left: PathBuf, right: PathBuf, config: Option<PathBuf>, filter_uncha
         options,
         Box::new(|cc| {
             configure_visuals(&cc.egui_ctx, &settings);
-            let font_variants = configure_fonts(&cc.egui_ctx, &settings);
+            let (fonts, font_variants) = fonts
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                .unwrap_or_else(|e| {
+                    eprintln!("Error: {e}");
+                    std::process::exit(1);
+                });
+            cc.egui_ctx.set_fonts(fonts);
             let preload = preload
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -294,10 +305,8 @@ fn run_diff(left: PathBuf, right: PathBuf, config: Option<PathBuf>, filter_uncha
     }
 }
 
-fn configure_fonts(
-    ctx: &eframe::egui::Context,
-    settings: &domain::settings::Settings,
-) -> app::FontVariants {
+/// Resolves the configured face and its variants via fontconfig and reads them.
+fn load_fonts(face: &str) -> Result<(eframe::egui::FontDefinitions, app::FontVariants), String> {
     use eframe::egui::{FontData, FontDefinitions, FontFamily};
 
     let font_data = |data: Vec<u8>, index: u32| {
@@ -307,7 +316,6 @@ fn configure_fonts(
     };
 
     let fc = fontconfig::Fontconfig::new().expect("failed to initialize fontconfig");
-    let face = settings.font.face.as_str();
     let regular = find_face(&fc, face, None)
         .or_else(|| {
             eprintln!("Warning: font '{face}' not found, falling back to 'monospace'");
@@ -315,11 +323,10 @@ fn configure_fonts(
         })
         .and_then(|f| Some((std::fs::read(&f.path).ok()?, f)));
     let Some((data, regular)) = regular else {
-        eprintln!(
-            "Error: could not load font '{face}' nor a 'monospace' fallback.\n\
+        return Err(format!(
+            "could not load font '{face}' nor a 'monospace' fallback.\n\
              Configure a font via font.face in your config file."
-        );
-        std::process::exit(1);
+        ));
     };
 
     let mut fonts = FontDefinitions::default();
@@ -358,12 +365,14 @@ fn configure_fonts(
         }
     }
 
-    ctx.set_fonts(fonts);
-    app::FontVariants {
-        has_bold: available[0],
-        has_italic: available[1],
-        has_bold_italic: available[2],
-    }
+    Ok((
+        fonts,
+        app::FontVariants {
+            has_bold: available[0],
+            has_italic: available[1],
+            has_bold_italic: available[2],
+        },
+    ))
 }
 
 /// Generic fontconfig aliases, which resolve to whatever family the system configures.

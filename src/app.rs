@@ -18,7 +18,7 @@ use std::time::Duration;
 /// File 0 is built before the first frame only up to this many lines a side.
 const FIRST_FILE_SYNC_LINES: usize = 4_000;
 
-/// Font variant availability, populated by `configure_fonts` at startup.
+/// Font variant availability, populated by `load_fonts` at startup.
 #[derive(Clone, Copy)]
 pub struct FontVariants {
     pub has_bold: bool,
