@@ -94,10 +94,21 @@ impl FileTree {
         self.shown(&self.order)
     }
 
+    /// `file`'s place among the non-excluded files in display order, from 0.
+    pub fn place(&self, file: usize) -> Option<usize> {
+        self.files().position(|f| f == file)
+    }
+
     /// Non-excluded files below `file` in display order, then from the top.
     pub fn files_after(&self, file: usize) -> impl Iterator<Item = usize> + '_ {
         let (before, after) = self.around(file);
         self.shown(after).chain(self.shown(before))
+    }
+
+    /// Non-excluded files above `file` in display order, then from the bottom.
+    pub fn files_before(&self, file: usize) -> impl Iterator<Item = usize> + '_ {
+        let (before, after) = self.around(file);
+        self.shown(before).rev().chain(self.shown(after).rev())
     }
 
     /// The files before and after `file` in display order; none either side
@@ -485,7 +496,10 @@ mod tests {
         assert_eq!(tree.files().collect::<Vec<_>>(), display);
 
         assert_eq!(tree.files_after(0).collect::<Vec<_>>(), [4, 3, 2, 1]);
+        assert_eq!(tree.files_before(0).collect::<Vec<_>>(), [1, 2, 3, 4]);
         assert_eq!(tree.files_after(2).collect::<Vec<_>>(), [1, 0, 4, 3]);
+        assert_eq!(tree.place(2), Some(3), "the rename is the 4th file shown");
+        assert_eq!(tree.files_before(2).collect::<Vec<_>>(), [3, 4, 0, 1]);
     }
 
     #[test]
@@ -493,9 +507,12 @@ mod tests {
         let mut tree = FileTree::new([Path::new("a.rs"), Path::new("src/b.rs"), Path::new("z.rs")]);
         tree.exclude([1]);
         assert_eq!(tree.files().collect::<Vec<_>>(), [0, 2]);
+        assert_eq!((tree.place(2), tree.place(1)), (Some(1), None));
         assert_eq!(tree.files_after(0).collect::<Vec<_>>(), [2]);
+        assert_eq!(tree.files_before(0).collect::<Vec<_>>(), [2]);
         // An excluded file still has a place to walk from.
         assert_eq!(tree.files_after(1).collect::<Vec<_>>(), [2, 0]);
+        assert_eq!(tree.files_before(1).collect::<Vec<_>>(), [0, 2]);
         assert_eq!(tree.files_after(3).count(), 0, "not a file in the tree");
     }
 

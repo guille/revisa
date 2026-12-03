@@ -112,9 +112,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
     );
     if state.status_bar_cache.file_key != Some(file_key) {
         let file_total = state.cached_visible_count;
-        let file_num = (0..=state.selected_file())
-            .filter(|&i| !state.is_file_excluded(i))
-            .count();
+        let file_num = state
+            .file_tree()
+            .place(state.selected_file())
+            .map_or(0, |place| place + 1);
         let reviewed_pct = if file_total > 0 {
             (state.cached_reviewed_count as f32 / file_total as f32 * 100.0) as u32
         } else {

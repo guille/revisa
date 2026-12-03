@@ -822,33 +822,19 @@ impl AppState {
         }
     }
 
-    /// Select next file (wrapping around), skipping excluded files.
+    /// Select the file one row down in the sidebar, wrapping around.
     pub fn select_next_file(&mut self) {
-        if self.file_pairs.is_empty() {
-            return;
-        }
-        let n = self.file_pairs.len();
-        for offset in 1..=n {
-            let idx = (self.selected_file + offset) % n;
-            if !self.is_file_excluded(idx) {
-                self.select_file(idx);
-                return;
-            }
+        let next = self.tree.files_after(self.selected_file).next();
+        if let Some(next) = next {
+            self.select_file(next);
         }
     }
 
-    /// Select previous file (wrapping around), skipping excluded files.
+    /// Select the file one row up in the sidebar, wrapping around.
     pub fn select_prev_file(&mut self) {
-        if self.file_pairs.is_empty() {
-            return;
-        }
-        let n = self.file_pairs.len();
-        for offset in 1..=n {
-            let idx = (self.selected_file + n - offset) % n;
-            if !self.is_file_excluded(idx) {
-                self.select_file(idx);
-                return;
-            }
+        let prev = self.tree.files_before(self.selected_file).next();
+        if let Some(prev) = prev {
+            self.select_file(prev);
         }
     }
 
@@ -1260,6 +1246,35 @@ mod tests {
         // prev from c.rs should skip src/b.rs -> a.rs
         s.select_prev_file();
         assert_eq!(s.selected_file, 0);
+    }
+
+    #[test]
+    fn select_next_and_prev_follow_the_sidebar() {
+        // src/a.rs is a rename from src/z.rs, so it sits after src/m.rs.
+        let mut s = make_state(&["b.rs", "src/m.rs", "src/a.rs"]);
+        // The status bar's "File N/M" counts the same way.
+        let shown = |s: &AppState| s.tree.place(s.selected_file);
+        assert_eq!(shown(&s), Some(0));
+        s.select_next_file();
+        assert_eq!((s.selected_file, shown(&s)), (2, Some(1)));
+        s.select_next_file();
+        assert_eq!((s.selected_file, shown(&s)), (1, Some(2)));
+        s.select_next_file();
+        assert_eq!(s.selected_file, 0, "wraps to the top");
+        s.select_prev_file();
+        assert_eq!(s.selected_file, 1, "wraps to the bottom");
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)]
+    fn select_next_and_prev_leave_a_lone_visible_file_alone() {
+        let mut s = make_state(&["a.rs", "src/b.rs"]);
+        assert!(s.exclude_dir(Path::new("src")));
+        s.scroll.y = 40.0;
+        s.select_next_file();
+        s.select_prev_file();
+        assert_eq!(s.selected_file, 0);
+        assert_eq!(s.scroll.y, 40.0, "no reselect, so no scroll reset");
     }
 
     #[test]
