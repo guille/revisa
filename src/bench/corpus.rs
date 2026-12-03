@@ -19,7 +19,10 @@ const ADDED: usize = 8;
 const SAME_SIZE: usize = 3;
 const SAME_SIZE_LINES: usize = 300;
 const BINARY: usize = 1;
-/// Above the default `max_diff_lines`, to exercise the size-guard path.
+/// The generated corpus's size guard, pinned so the oversized file below stays
+/// oversized whatever the app default.
+const MAX_DIFF_LINES: usize = 4_000;
+/// Above `MAX_DIFF_LINES`, to exercise the size-guard path.
 const HUGE_LINES: usize = 4_500;
 /// Minified single-line files (per scale): stresses per-line costs
 /// (fancy-regex highlighting, inline word diff) rather than line counts.
@@ -54,6 +57,8 @@ pub struct Corpus {
     /// Ground-truth edit shape per two-sided pair, keyed by the new-side
     /// relative path; `None` for external corpora.
     pub shapes: Option<Vec<(PathBuf, &'static str)>>,
+    /// `max_diff_lines` to run under: the app default for external corpora.
+    pub max_diff_lines: usize,
 }
 
 impl Corpus {
@@ -63,6 +68,9 @@ impl Corpus {
             right,
             renames: None,
             shapes: None,
+            max_diff_lines: crate::domain::settings::Settings::default()
+                .behavior
+                .max_diff_lines,
         }
     }
 }
@@ -579,5 +587,6 @@ pub fn generate(scale: usize, seed: u64) -> io::Result<Corpus> {
         right,
         renames: Some(renames),
         shapes: Some(shapes),
+        max_diff_lines: MAX_DIFF_LINES,
     })
 }

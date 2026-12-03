@@ -723,4 +723,29 @@ mod tests {
             }
         }
     }
+
+    // ── read_and_diff ────────────────────────────────────────────────
+
+    #[test]
+    fn read_and_diff_limit_is_inclusive_on_either_side() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pair = |old: usize, new: usize| {
+            let (l, r) = (dir.path().join("l.txt"), dir.path().join("r.txt"));
+            std::fs::write(&l, "a\n".repeat(old)).expect("write");
+            std::fs::write(&r, "b\n".repeat(new)).expect("write");
+            let p = FilePair {
+                relative_path: "f.txt".into(),
+                old_relative_path: None,
+                kind: crate::domain::file_pair::FileChangeKind::Modified,
+                left_path: Some(l),
+                right_path: Some(r),
+                left_mode: None,
+                right_mode: None,
+            };
+            read_and_diff(&p, 10)
+        };
+        assert!(!pair(10, 10).is_placeholder());
+        assert!(pair(11, 10).is_placeholder());
+        assert!(pair(10, 11).is_placeholder());
+    }
 }

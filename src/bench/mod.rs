@@ -156,7 +156,8 @@ pub fn run(opts: &Options) {
     .any(|s| want(s));
     let want_compose = ["compose", "search", "fold"].iter().any(|s| want(s));
 
-    let settings = Settings::default();
+    let mut settings = Settings::default();
+    settings.behavior.max_diff_lines = corpus.max_diff_lines;
     let mut results: Vec<StageResult> = Vec::new();
 
     // walk: directory scan + pairing + rename detection.
@@ -234,7 +235,7 @@ pub fn run(opts: &Options) {
     }
 
     // read-diff-par: phase 1 exactly as the app runs it (`par_iter` on the
-    // default rayon pool, default `max_diff_lines` guard). This is the
+    // default rayon pool, the corpus's `max_diff_lines` guard). This is the
     // pre-window cost `AppState::new` pays.
     if want("read-diff-par") {
         let max_lines = settings.behavior.max_diff_lines;

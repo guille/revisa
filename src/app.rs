@@ -15,6 +15,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
+/// File 0 is built before the window opens only up to this many lines a side.
+const FIRST_FILE_SYNC_LINES: usize = 4_000;
+
 /// Font variant availability, populated by `configure_fonts` at startup.
 #[derive(Clone, Copy)]
 pub struct FontVariants {
@@ -281,13 +284,17 @@ impl AppState {
 
         let diff_stats: Vec<Option<DiffStat>> = phase1.iter().map(|p| p.stat).collect();
 
-        // Phase 2: build file 0 (shown first) and every placeholder now, so the
-        // background thread only computes real diffs.
+        // Phase 2: build placeholders and a small file 0 now; the background
+        // thread computes the rest.
         let mut diff_cache = HashMap::new();
         let mut cached_contents: Vec<Option<PairDiff>> = phase1.into_iter().map(Some).collect();
         for (i, slot) in cached_contents.iter_mut().enumerate() {
-            let is_placeholder = slot.as_ref().is_some_and(PairDiff::is_placeholder);
-            if i == 0 || is_placeholder {
+            let build_now = slot.as_ref().is_some_and(|read| {
+                read.is_placeholder()
+                    || (i == 0
+                        && read.old_lines.len().max(read.new_lines.len()) <= FIRST_FILE_SYNC_LINES)
+            });
+            if build_now {
                 let read = slot.take().expect("phase 1 populated every entry");
                 diff_cache.insert(
                     i,
@@ -300,7 +307,7 @@ impl AppState {
         let bg_tx = BgSender { tx, ctx: Some(ctx) };
         let files_computed = diff_cache.len();
 
-        if file_pairs.len() > 1 {
+        if cached_contents.iter().any(Option::is_some) {
             let hl = Arc::clone(&highlighter);
             let pairs: Vec<FilePair> = file_pairs.clone();
             let bg_settings = settings.clone();
@@ -1383,6 +1390,101 @@ mod tests {
         );
         // Binary content isn't line-diffed, so it contributes no line counts.
         assert!(state.diff_stats[binary].is_none());
+    }
+
+    /// File 0 is built before the window only when small; a larger one is
+    /// left to the background pool and arrives through `poll_background`.
+    #[test]
+    fn new_builds_file_zero_eagerly_only_when_small() {
+        use crate::domain::file_pair::walk_and_pair;
+        use crate::domain::review_state::ReviewState;
+        use crate::domain::settings::{BehaviorSettings, Settings};
+
+        let new_state = |(old, new): (usize, usize),
+                         with_second_file: bool,
+                         max_diff_lines: usize| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (left, right) = (dir.path().join("left"), dir.path().join("right"));
+            std::fs::create_dir_all(&left).expect("create left");
+            std::fs::create_dir_all(&right).expect("create right");
+            std::fs::write(left.join("a.txt"), "old\n".repeat(old)).expect("write");
+            std::fs::write(right.join("a.txt"), "new\n".repeat(new)).expect("write");
+            if with_second_file {
+                std::fs::write(left.join("b.txt"), "x\n").expect("write");
+                std::fs::write(right.join("b.txt"), "y\n").expect("write");
+            }
+            let pairs = walk_and_pair(
+                &left,
+                &right,
+                false,
+                crate::domain::settings::RenameLimit::Fixed(0),
+            )
+            .expect("walk");
+            let review = ReviewState::new(pairs.iter().map(|p| p.relative_path.clone()).collect());
+            let defaults = Settings::default();
+            let settings = Settings {
+                behavior: BehaviorSettings {
+                    max_diff_lines,
+                    ..defaults.behavior
+                },
+                ..defaults
+            };
+            AppState::new(
+                pairs,
+                review,
+                None,
+                eframe::egui::Context::default(),
+                settings,
+                FontVariants {
+                    has_bold: false,
+                    has_italic: false,
+                    has_bold_italic: false,
+                },
+            )
+        };
+        let unlimited = 0;
+
+        for with_second_file in [true, false] {
+            let s = new_state(
+                (FIRST_FILE_SYNC_LINES, FIRST_FILE_SYNC_LINES),
+                with_second_file,
+                unlimited,
+            );
+            assert_eq!(s.diff_cache[&0].placeholder, None);
+
+            // Over `max_diff_lines`, file 0 is a placeholder, built at once.
+            let s = new_state((20, 20), with_second_file, 10);
+            assert!(matches!(
+                s.diff_cache[&0].placeholder,
+                Some(Placeholder::TooLarge(_))
+            ));
+            if !with_second_file {
+                assert_eq!(s.files_computed, s.file_pairs.len());
+            }
+        }
+
+        // A lone large file must still start the background thread; one large
+        // side is enough.
+        let large = FIRST_FILE_SYNC_LINES + 1;
+        for (lines, with_second_file) in [
+            ((large, large), true),
+            ((large, large), false),
+            ((large, 1), false),
+            ((1, large), false),
+        ] {
+            let mut s = new_state(lines, with_second_file, unlimited);
+            assert!(!s.diff_cache.contains_key(&0));
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !s.diff_cache.contains_key(&0) {
+                assert!(std::time::Instant::now() < deadline, "file 0 never arrived");
+                std::thread::sleep(Duration::from_millis(5));
+                s.poll_background();
+            }
+            assert_eq!(s.diff_cache[&0].placeholder, None);
+            if !with_second_file {
+                assert_eq!(s.files_computed, 1);
+            }
+        }
     }
 
     fn search_hit(file_index: usize) -> SearchMatch {

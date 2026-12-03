@@ -43,13 +43,15 @@ pub fn run(opts: &Options) {
     let ctx = eframe::egui::Context::default();
     let total_files = pairs.len();
 
+    let mut settings = Settings::default();
+    settings.behavior.max_diff_lines = corpus.max_diff_lines;
     let start = Instant::now();
     let mut state = AppState::new(
         pairs,
         review_state,
         None,
         ctx.clone(),
-        Settings::default(),
+        settings,
         FontVariants {
             has_bold: false,
             has_italic: false,

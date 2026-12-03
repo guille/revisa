@@ -433,7 +433,7 @@ impl Default for BehaviorSettings {
             fold_row_height: 2,
             editor: None,
             default_diff_mode: DiffModePreference::Auto,
-            max_diff_lines: 4_000,
+            max_diff_lines: 50_000,
             rename_limit: RenameLimit::Git,
         }
     }
