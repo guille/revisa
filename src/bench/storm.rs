@@ -105,7 +105,7 @@ pub fn run(opts: &Options) {
         peak_matches = peak_matches.max(matches);
         prev_matches = matches;
 
-        if load_done_at.is_none() && state.files_computed >= total_files {
+        if load_done_at.is_none() && state.all_loaded() {
             load_done_at = Some(loop_start.elapsed());
         }
         if state.search_applies != last_applies {

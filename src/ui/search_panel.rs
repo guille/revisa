@@ -101,7 +101,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
         return;
     }
     if !state.search.has_matches() {
-        let all_files_loaded = state.files_computed >= state.file_pairs.len();
+        let all_files_loaded = state.all_loaded();
         let msg = if state.search.is_searching() || !all_files_loaded {
             "Searching\u{2026}"
         } else {

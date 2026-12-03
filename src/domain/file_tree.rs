@@ -89,6 +89,11 @@ impl FileTree {
         self.excluded[file_idx]
     }
 
+    /// Every file in display order, collapsed or excluded alike.
+    pub fn display_order(&self) -> impl Iterator<Item = usize> + '_ {
+        self.order.iter().copied()
+    }
+
     /// Non-excluded files in display order, inside collapsed dirs too.
     pub fn files(&self) -> impl Iterator<Item = usize> + '_ {
         self.shown(&self.order)

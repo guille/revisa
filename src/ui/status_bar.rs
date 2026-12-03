@@ -178,9 +178,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
         });
 
         // Loading indicator (transient).
-        let computed = state.files_computed;
-        let total = state.file_pairs.len();
-        if computed < total {
+        if !state.all_loaded() {
+            let (computed, total) = state.load_progress();
             ns_label(
                 ui,
                 egui::RichText::new(format!("Loading {computed}/{total}"))

@@ -578,7 +578,7 @@ impl eframe::App for RevisaApp {
 
         // Drain background diff computation results.
         self.state.poll_background();
-        if self.state.files_computed >= self.state.file_pairs.len() {
+        if self.state.all_loaded() {
             timeline::mark_once("all_loaded");
         }
 

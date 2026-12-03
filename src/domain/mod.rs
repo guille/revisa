@@ -5,6 +5,7 @@ pub mod file_pair;
 pub mod file_tree;
 pub mod fold;
 pub mod hunk;
+pub mod load_queue;
 pub mod review_state;
 pub mod search;
 pub mod settings;

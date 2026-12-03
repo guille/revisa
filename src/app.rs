@@ -5,14 +5,15 @@ use crate::domain::file_diff::{
 use crate::domain::file_pair::FilePair;
 use crate::domain::file_tree::FileTree;
 use crate::domain::fold::DiffMode;
+use crate::domain::load_queue::LoadQueue;
 use crate::domain::review_state::ReviewState;
 use crate::domain::search::SearchResults;
 use crate::highlight::Highlighter;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// File 0 is built before the first frame only up to this many lines a side.
@@ -84,6 +85,38 @@ fn recover<T>(job: impl FnOnce() -> T) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).ok()
 }
 
+/// What the background load workers share.
+struct Loader {
+    queue: Arc<Mutex<LoadQueue<PairDiff>>>,
+    pairs: Vec<FilePair>,
+    highlighter: Arc<Highlighter>,
+    settings: crate::domain::settings::Settings,
+    bg: BgSender,
+}
+
+impl Loader {
+    /// Build queued files until none are left.
+    fn run(&self) {
+        loop {
+            let next = lock_queue(&self.queue).next();
+            let Some((i, read)) = next else {
+                return;
+            };
+            let data =
+                recover(|| file_diff_data(&self.pairs[i], read, &self.highlighter, &self.settings))
+                    .unwrap_or_else(|| failed_diff_data(&self.settings));
+            self.bg.send(BgMsg::Loaded(i, data));
+            // Lets a search or force-compute dispatched during the load run between files.
+            rayon::yield_now();
+        }
+    }
+}
+
+fn lock_queue(queue: &Mutex<LoadQueue<PairDiff>>) -> MutexGuard<'_, LoadQueue<PairDiff>> {
+    // Never held across a build, so a panicking build can't poison it.
+    queue.lock().expect("load queue lock")
+}
+
 /// Sending half of the background channel; every send also wakes the UI.
 #[derive(Clone)]
 struct BgSender {
@@ -145,8 +178,8 @@ pub struct AppState {
     /// Background work hands its results back through this channel.
     bg_tx: BgSender,
     bg_rx: Receiver<BgMsg>,
-    /// Number of files fully computed (for progress display).
-    pub files_computed: usize,
+    /// Files still to be built in the background, shared with the load workers.
+    load_queue: Arc<Mutex<LoadQueue<PairDiff>>>,
     /// Application settings (loaded from config file).
     pub settings: crate::domain::settings::Settings,
     /// Cached diff view rendering context (derived from settings, computed once).
@@ -253,17 +286,19 @@ impl AppState {
         diff_cache: HashMap<usize, FileDiffData>,
         diff_stats: Vec<Option<DiffStat>>,
         (bg_tx, bg_rx): (BgSender, Receiver<BgMsg>),
-        files_computed: usize,
+        pending: Vec<Option<PairDiff>>,
     ) -> Self {
         let total_added: usize = diff_stats.iter().flatten().map(|s| s.added).sum();
         let total_deleted: usize = diff_stats.iter().flatten().map(|s| s.deleted).sum();
         let tree = FileTree::new(file_pairs.iter().map(|fp| fp.relative_path.as_path()));
         crate::timeline::order(tree.files());
+        let selected_file = 0;
+        let load_queue = LoadQueue::new(pending, tree.display_order(), selected_file);
         let file_pairs_len = file_pairs.len();
         Self {
             review_state: ReviewState::new(file_pairs_len),
             file_pairs,
-            selected_file: 0,
+            selected_file,
             scroll: ScrollState {
                 max_x: f32::MAX,
                 ..Default::default()
@@ -282,7 +317,7 @@ impl AppState {
             search_applies: 0,
             bg_tx,
             bg_rx,
-            files_computed,
+            load_queue: Arc::new(Mutex::new(load_queue)),
             diff_view_ctx,
             galley_cache: std::cell::RefCell::new(crate::ui::diff_view::GalleyCache::default()),
             header_cache: crate::ui::diff_view::HeaderCache::default(),
@@ -323,29 +358,11 @@ impl AppState {
 
         let (tx, bg_rx) = std::sync::mpsc::channel();
         let bg_tx = BgSender { tx, ctx: Some(ctx) };
-        let files_computed = diff_cache.len();
-
-        if pending.iter().any(Option::is_some) {
-            let hl = Arc::clone(&highlighter);
-            let pairs: Vec<FilePair> = file_pairs.clone();
-            let bg_settings = settings.clone();
-            let bg = bg_tx.clone();
-            std::thread::spawn(move || {
-                pending.into_par_iter().enumerate().for_each(|(i, read)| {
-                    let Some(read) = read else {
-                        return; // built by `Preload`
-                    };
-                    let data = recover(|| file_diff_data(&pairs[i], read, &hl, &bg_settings))
-                        .unwrap_or_else(|| failed_diff_data(&bg_settings));
-                    bg.send(BgMsg::Loaded(i, data));
-                });
-            });
-        }
 
         let diff_view_ctx =
             crate::ui::diff_view::DiffViewCtx::from_settings(&settings, font_variants);
 
-        Self::build(
+        let state = Self::build(
             file_pairs,
             highlighter,
             settings,
@@ -353,8 +370,44 @@ impl AppState {
             diff_cache,
             diff_stats,
             (bg_tx, bg_rx),
-            files_computed,
-        )
+            pending,
+        );
+        state.spawn_loaders();
+        state
+    }
+
+    /// Start a load worker on every pool thread.
+    fn spawn_loaders(&self) {
+        if self.load_queue().is_empty() {
+            return;
+        }
+        let loader = self.loader();
+        rayon::spawn_broadcast(move |_| loader.run());
+    }
+
+    fn loader(&self) -> Loader {
+        Loader {
+            queue: Arc::clone(&self.load_queue),
+            pairs: self.file_pairs.clone(),
+            highlighter: Arc::clone(&self.highlighter),
+            settings: self.settings.clone(),
+            bg: self.bg_tx.clone(),
+        }
+    }
+
+    fn load_queue(&self) -> MutexGuard<'_, LoadQueue<PairDiff>> {
+        lock_queue(&self.load_queue)
+    }
+
+    /// Whether the initial background load is over.
+    pub fn all_loaded(&self) -> bool {
+        self.load_queue().outstanding() == 0
+    }
+
+    /// Files done with (built, or dropped by an exclusion) out of all files.
+    pub fn load_progress(&self) -> (usize, usize) {
+        let total = self.file_pairs.len();
+        (total - self.load_queue().outstanding(), total)
     }
 
     /// Dispatch a force-compute for a file that exceeded the size limit.
@@ -394,7 +447,7 @@ impl AppState {
                 BgMsg::Loaded(idx, data) => {
                     crate::timeline::landed(idx);
                     had_new = true;
-                    self.files_computed += 1;
+                    self.load_queue().landed(idx);
                     // Don't cache results for excluded files.
                     if !self.is_file_excluded(idx) {
                         // Never rendered before, so it has no galleys to invalidate.
@@ -503,6 +556,12 @@ impl AppState {
     /// Create state for testing (no background thread, no egui context needed).
     #[cfg(test)]
     pub fn new_for_test(file_pairs: Vec<FilePair>) -> Self {
+        Self::new_for_test_loading(file_pairs, |_| true)
+    }
+
+    /// Like `new_for_test`, but files not `built_now` are left queued, with no workers.
+    #[cfg(test)]
+    fn new_for_test_loading(file_pairs: Vec<FilePair>, built_now: impl Fn(usize) -> bool) -> Self {
         let highlighter = Arc::new(Highlighter::new(None));
         let defaults = crate::domain::settings::Settings::default();
         let phase1: Vec<PairDiff> = file_pairs
@@ -511,11 +570,16 @@ impl AppState {
             .collect();
         let diff_stats: Vec<Option<DiffStat>> = phase1.iter().map(|p| p.stat).collect();
         let mut diff_cache = HashMap::new();
+        let mut pending = Vec::new();
         for (i, read) in phase1.into_iter().enumerate() {
-            let data = file_diff_data(&file_pairs[i], read, &highlighter, &defaults);
-            diff_cache.insert(i, data);
+            if built_now(i) {
+                let data = file_diff_data(&file_pairs[i], read, &highlighter, &defaults);
+                diff_cache.insert(i, data);
+                pending.push(None);
+            } else {
+                pending.push(Some(read));
+            }
         }
-        let files_computed = file_pairs.len();
         let (tx, bg_rx) = std::sync::mpsc::channel();
         let diff_view_ctx = crate::ui::diff_view::DiffViewCtx::from_settings(
             &defaults,
@@ -533,7 +597,7 @@ impl AppState {
             diff_cache,
             diff_stats,
             (BgSender { tx, ctx: None }, bg_rx),
-            files_computed,
+            pending,
         )
     }
 
@@ -673,6 +737,7 @@ impl AppState {
     pub fn show_file_at(&mut self, idx: usize, scroll_y: f32, scroll_x: f32) {
         if idx < self.file_pairs.len() {
             self.selected_file = idx;
+            self.load_queue().prioritize(idx);
             self.scroll.y = scroll_y;
             self.scroll.vy = 0.0;
             self.scroll.x = scroll_x;
@@ -854,7 +919,9 @@ impl AppState {
         }
         let under_dir = self.file_pairs.iter().enumerate();
         let under_dir = under_dir.filter(|(_, fp)| fp.relative_path.starts_with(dir));
-        for i in self.tree.exclude(under_dir.map(|(i, _)| i)) {
+        let newly = self.tree.exclude(under_dir.map(|(i, _)| i));
+        self.load_queue().skip(newly.iter().copied());
+        for i in newly {
             self.diff_cache.remove(&i);
         }
         self.search.forget_files(|f| self.tree.is_excluded(f));
@@ -1487,7 +1554,7 @@ mod tests {
                 Some(Placeholder::TooLarge(_))
             ));
             if !with_second_file {
-                assert_eq!(s.files_computed, s.file_pairs.len());
+                assert!(s.all_loaded());
             }
         }
 
@@ -1510,9 +1577,66 @@ mod tests {
             }
             assert_eq!(s.diff_cache[&0].placeholder, None);
             if !with_second_file {
-                assert_eq!(s.files_computed, 1);
+                assert!(s.all_loaded());
             }
         }
+    }
+
+    /// State for `names` with every file but 0 still queued to build, and no workers.
+    fn make_loading_state(names: &[&str]) -> AppState {
+        AppState::new_for_test_loading(make_pairs(names), |i| i == 0)
+    }
+
+    /// The order the load workers would take the queued files in.
+    fn load_order(s: &AppState) -> Vec<usize> {
+        std::iter::from_fn(|| s.load_queue().next().map(|(i, _)| i)).collect()
+    }
+
+    #[test]
+    fn loader_builds_every_queued_file() {
+        let mut s = make_loading_state(&["a.rs", "b.rs", "c.rs"]);
+        s.loader().run();
+        s.poll_background();
+        assert!(s.all_loaded());
+        assert_eq!(s.diff_cache.len(), 3);
+    }
+
+    #[test]
+    fn load_starts_around_the_selected_file_in_sidebar_order() {
+        // Sidebar: a.rs (2), b/x.rs (1), b/y.rs (3), z.rs (0, selected and built).
+        let s = make_loading_state(&["z.rs", "b/x.rs", "a.rs", "b/y.rs"]);
+        // After z.rs comes a.rs (wrapping), then b/y.rs above it, then on down.
+        assert_eq!(load_order(&s), [2, 3, 1]);
+    }
+
+    #[test]
+    fn selecting_a_file_loads_it_and_its_neighbours_next() {
+        let mut s = make_loading_state(&["a", "b", "c", "d", "e", "f"]);
+        s.select_file(3);
+        assert_eq!(load_order(&s), [3, 4, 2, 5, 1]);
+    }
+
+    #[test]
+    fn quick_picker_preview_prioritizes_the_file_too() {
+        let mut s = make_loading_state(&["a", "b", "c", "d", "e", "f"]);
+        s.show_file_at(4, 0.0, 0.0);
+        assert_eq!(load_order(&s)[0], 4);
+    }
+
+    #[test]
+    fn excluding_a_dir_drops_its_queued_files_and_loading_still_completes() {
+        let mut s = make_loading_state(&["a.rs", "src/b.rs", "src/c.rs", "x.rs"]);
+        let in_flight = s.load_queue().next().map(|(i, _)| i);
+        assert_eq!(in_flight, Some(1));
+        s.exclude_dir(Path::new("src"));
+        assert_eq!(load_order(&s), [3]);
+        assert!(!s.all_loaded());
+        for file in [1, 3] {
+            s.bg_tx.send(BgMsg::Loaded(file, make_diff_data(vec![])));
+        }
+        s.poll_background();
+        assert!(s.all_loaded());
+        assert!(!s.diff_cache.contains_key(&1), "excluded while building");
     }
 
     /// Results for "x" with one match in each of `files`.
@@ -1530,14 +1654,13 @@ mod tests {
     }
 
     #[test]
-    fn poll_loaded_counts_progress_but_skips_excluded_files() {
-        let mut s = make_state(&["src/a.rs", "b.rs"]);
-        s.exclude_dir(Path::new("src"));
-        let computed = s.files_computed;
-        s.bg_tx.send(BgMsg::Loaded(0, make_diff_data(vec![])));
+    fn poll_loaded_counts_progress() {
+        let mut s = make_loading_state(&["a.rs", "b.rs", "c.rs"]);
+        assert_eq!(s.load_progress(), (1, 3));
+        s.bg_tx.send(BgMsg::Loaded(2, make_diff_data(vec![])));
         s.poll_background();
-        assert_eq!(s.files_computed, computed + 1);
-        assert!(!s.diff_cache.contains_key(&0));
+        assert_eq!(s.load_progress(), (2, 3));
+        assert!(s.diff_cache.contains_key(&2));
     }
 
     #[test]
@@ -1585,18 +1708,17 @@ mod tests {
 
     #[test]
     fn poll_failed_diffs_settle_like_successful_ones() {
-        let mut s = make_state(&["a.rs", "b.rs"]);
+        let mut s = make_loading_state(&["a.rs", "b.rs"]);
         let settings = s.settings.clone();
-        s.force_computing.insert(1);
-        s.diff_stats[1] = None;
-        let computed = s.files_computed;
-        s.bg_tx.send(BgMsg::Loaded(0, failed_diff_data(&settings)));
+        s.force_computing.insert(0);
+        s.diff_stats[0] = None;
+        s.bg_tx.send(BgMsg::Loaded(1, failed_diff_data(&settings)));
         s.bg_tx
-            .send(BgMsg::Forced(1, failed_diff_data(&settings), None));
+            .send(BgMsg::Forced(0, failed_diff_data(&settings), None));
         s.poll_background();
-        assert_eq!(s.files_computed, computed + 1);
+        assert!(s.all_loaded());
         assert!(s.force_computing.is_empty());
-        assert!(s.diff_stats[1].is_none());
+        assert!(s.diff_stats[0].is_none());
         assert_eq!(s.diff_cache[&0].placeholder, Some(Placeholder::Failed));
         assert_eq!(s.diff_cache[&1].placeholder, Some(Placeholder::Failed));
     }
