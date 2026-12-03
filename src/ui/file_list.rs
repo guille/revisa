@@ -4,7 +4,6 @@ use crate::domain::file_diff::Placeholder;
 use crate::domain::file_pair::FileChangeKind;
 use crate::domain::file_tree::{FlatDir, FlatEntryKind};
 use eframe::egui;
-use eframe::egui::emath::GuiRounding as _;
 use std::sync::Arc;
 
 use super::common::{
@@ -15,6 +14,8 @@ use super::common::{
 const DIR_COLOR: egui::Color32 = egui::Color32::from_rgb(0x8B, 0x94, 0x9E);
 const INDENT_PX: f32 = 14.0;
 const ACCENT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x00, 0x78, 0xD4);
+/// A file name is never truncated below this to make room for its stats.
+const MIN_NAME_WIDTH: f32 = 30.0;
 /// Minimum width for the sidebar panel.
 pub const SIDEBAR_MIN_WIDTH: f32 = 150.0;
 
@@ -298,7 +299,7 @@ fn dir_row(
             icon_dir_collapsed(nerd_font)
         };
         let arrow = egui::RichText::new(arrow).color(DIR_COLOR);
-        PaintedText::plain(text_galley(ui, arrow, egui::Align::LEFT)).add(ui);
+        PaintedText::plain(text_galley(ui, arrow)).add(ui);
         // Truncated in the remaining space; egui shows a tooltip when elided.
         ui.add(
             egui::Label::new(egui::RichText::new(format!("{}/", dir.name)).color(DIR_COLOR))
@@ -427,11 +428,26 @@ fn render_file_row_inner(
             .color(color)
             .strong()
             .monospace();
-        PaintedText::plain(text_galley(ui, text, egui::Align::LEFT)).add(ui);
+        PaintedText::plain(text_galley(ui, text)).add(ui);
     }
 
-    let stats_layout = StatsLayout::new(ui, summary.stats, font_size);
-    let name_width = (ui.available_width() - stats_layout.width()).max(30.0);
+    let trailing = stat_texts(ui, summary.stats, font_size);
+    let spacing = ui.spacing().item_spacing.x;
+    // Each stat with the gap before it.
+    let stats_width: f32 = trailing
+        .iter()
+        .flatten()
+        .map(|t| t.size().x + spacing)
+        .sum();
+    // Stats are left out rather than squeeze the name below its minimum.
+    let available = ui.available_width();
+    let show_stats =
+        trailing.iter().any(Option::is_some) && available - stats_width >= MIN_NAME_WIDTH;
+    let name_width = if show_stats {
+        available - stats_width
+    } else {
+        available
+    };
     let name_text = if is_selected {
         egui::RichText::new(name).strong()
     } else {
@@ -446,14 +462,13 @@ fn render_file_row_inner(
     );
     ui.add(egui::Label::new(name_galley).selectable(false));
 
-    // Right-aligned in the remaining space, if there is any to speak of.
-    let remaining = ui.available_width();
-    if !stats_layout.is_empty() && remaining > 10.0 {
-        let area = ui.layout().align_size_within_rect(
-            egui::vec2(remaining, content_height),
-            ui.available_rect_before_wrap(),
-        );
-        stats_layout.paint(ui, area);
+    if show_stats {
+        // Whatever the name left unused goes before the stats; the layout
+        // has already put the first gap after the name.
+        ui.add_space((ui.available_width() + spacing - stats_width).max(0.0));
+        for text in trailing.iter().flatten() {
+            text.add(ui);
+        }
     }
 
     cb_clicked
@@ -540,95 +555,48 @@ impl PaintedText {
                 .rect_filled(rect, egui::CornerRadius::same(3), fill);
             text_rect = rect.shrink2(PILL_PAD);
         }
-        // Anchored like `Label`: aligned galleys snap their rows to pixels.
-        let pos = match self.galley.job.halign {
-            egui::Align::LEFT => text_rect.left_top(),
-            egui::Align::Center => text_rect.center_top(),
-            egui::Align::RIGHT => text_rect.right_top(),
-        };
-        ui.painter()
-            .galley(pos, Arc::clone(&self.galley), ui.visuals().text_color());
+        ui.painter().galley(
+            text_rect.left_top(),
+            Arc::clone(&self.galley),
+            ui.visuals().text_color(),
+        );
     }
 }
 
 /// Lay out `text` as a non-wrapping `Label` would.
-fn text_galley(ui: &egui::Ui, text: egui::RichText, halign: egui::Align) -> Arc<egui::Galley> {
-    let text = egui::WidgetText::from(text);
-    let mut job = Arc::unwrap_or_clone(text.into_layout_job(
-        ui.style(),
+fn text_galley(ui: &egui::Ui, text: egui::RichText) -> Arc<egui::Galley> {
+    egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
         egui::FontSelection::Default,
-        ui.text_valign(),
-    ));
-    job.halign = halign;
-    ui.fonts_mut(|fonts| fonts.layout_job(job))
+    )
 }
 
-/// A row's stats laid out once, to size the name and then to be painted.
-struct StatsLayout {
-    /// Rightmost first.
-    texts: [Option<PaintedText>; 2],
-    spacing: f32,
-}
-
-impl StatsLayout {
-    fn new(ui: &egui::Ui, stats: Stats, font_size: f32) -> Self {
-        let count = |n: usize, sign, color| {
-            (n > 0).then(|| {
-                let text = egui::RichText::new(format!("{sign}{n}"))
-                    .color(color)
-                    .monospace();
-                PaintedText::plain(text_galley(ui, text, egui::Align::RIGHT))
-            })
-        };
-        let texts = match stats {
-            Stats::Empty => [None, None],
-            Stats::Binary => [
-                Some(PaintedText::pill(ui.painter().layout_no_wrap(
-                    "BIN".to_owned(),
-                    egui::FontId::monospace(font_size * 0.85),
-                    egui::Color32::WHITE,
-                ))),
-                None,
-            ],
-            Stats::Lines(s) => [
-                count(s.deleted, '-', COLOR_DELETED),
-                count(s.added, '+', COLOR_ADDED),
-            ],
-        };
-        Self {
-            texts,
-            spacing: ui.spacing().item_spacing.x,
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.texts.iter().all(Option::is_none)
-    }
-
-    /// Each text with how far its right edge sits from the stats' right edge.
-    fn placed(&self) -> impl Iterator<Item = (&PaintedText, f32)> {
-        self.texts.iter().flatten().scan(0.0, |inset, text| {
-            let at = *inset;
-            *inset += text.size().x + self.spacing;
-            Some((text, at))
+/// A row's stats, left to right.
+fn stat_texts(ui: &egui::Ui, stats: Stats, font_size: f32) -> [Option<PaintedText>; 2] {
+    let count = |n: usize, sign, color| {
+        (n > 0).then(|| {
+            let text = egui::RichText::new(format!("{sign}{n}"))
+                .color(color)
+                .monospace();
+            PaintedText::plain(text_galley(ui, text))
         })
-    }
-
-    /// The stats' width, with the gap that separates them from the name.
-    fn width(&self) -> f32 {
-        self.placed()
-            .last()
-            .map_or(0.0, |(text, at)| at + text.size().x + self.spacing)
-    }
-
-    /// Paint from `area`'s right edge leftwards, spaced like widgets.
-    fn paint(&self, ui: &egui::Ui, area: egui::Rect) {
-        for (text, inset) in self.placed() {
-            let rect = egui::Align2::RIGHT_CENTER
-                .align_size_within_rect(text.size(), area.with_max_x(area.right() - inset))
-                .round_ui();
-            text.paint(ui, rect);
-        }
+    };
+    match stats {
+        Stats::Empty => [None, None],
+        Stats::Binary => [
+            Some(PaintedText::pill(ui.painter().layout_no_wrap(
+                "BIN".to_owned(),
+                egui::FontId::monospace(font_size * 0.85),
+                egui::Color32::WHITE,
+            ))),
+            None,
+        ],
+        Stats::Lines(s) => [
+            count(s.added, '+', COLOR_ADDED),
+            count(s.deleted, '-', COLOR_DELETED),
+        ],
     }
 }
 

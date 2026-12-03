@@ -419,3 +419,29 @@ fn a_truncated_name_stops_short_of_its_stats() {
         "the full name shows in a tooltip"
     );
 }
+
+#[test]
+fn a_row_without_stats_does_not_widen_the_panel() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (side, mode) in [("left", 0o644), ("right", 0o755)] {
+        let script = dir.path().join(side).join("mode_only.sh");
+        std::fs::create_dir_all(script.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&script, "same\n").expect("write");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    }
+    let state = load(&dir.path().join("left"), &dir.path().join("right"));
+    let harness = harness(state, crate::ui::file_list::show);
+
+    assert!(harness.query_by_label("mode_only.sh").is_some());
+    // The panel's background is the widest thing painted.
+    let widths = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Rect(r) => Some(r.rect.width()),
+            _ => None,
+        });
+    assert_eq!(widths.fold(0.0, f32::max), 300.0);
+}
