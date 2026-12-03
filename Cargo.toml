@@ -33,7 +33,10 @@ syntect    = {
 toml       = { version = "1", default-features = false, features = ["parse", "serde"] }
 
 [dev-dependencies]
-tempfile = "3"
+# UI tests lay out text with egui's embedded fonts, not fontconfig.
+egui         = { version = "0.37.0", features = ["default_fonts"] }
+egui_kittest = "0.37.0"
+tempfile     = "3"
 
 [lints.clippy]
 all      = { level = "deny", priority = -1 }

@@ -6,3 +6,5 @@ pub mod quick_picker;
 pub mod review_complete;
 pub mod search_panel;
 pub mod status_bar;
+#[cfg(test)]
+mod ui_tests;
