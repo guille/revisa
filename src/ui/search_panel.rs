@@ -291,9 +291,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
 
                             let trimmed_start =
                                 row.line_text.len() - row.line_text.trim_start().len();
-                            let display_byte_end =
-                                byte_offset_of_nth_char(&row.line_text, MAX_PREVIEW_CHARS)
-                                    .min(row.line_text.len());
+                            let display_byte_end = trimmed_start
+                                + byte_offset_of_nth_char(
+                                    &row.line_text[trimmed_start..],
+                                    MAX_PREVIEW_CHARS,
+                                );
 
                             let match_start =
                                 row.byte_range.start.clamp(trimmed_start, display_byte_end);
