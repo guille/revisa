@@ -370,3 +370,52 @@ fn clicking_a_row_does_not_recentre_it() {
     assert_eq!(harness.state().selected_file(), 10);
     assert_eq!(label_top(&harness, "f00010.rs"), top);
 }
+
+/// The rect of `text` painted on `row` in the last frame.
+fn painted_text_rect(harness: &Harness<'_, AppState>, text: &str, row: egui::Rect) -> egui::Rect {
+    harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|clipped| {
+            match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                _ => None,
+            }
+            .filter(|rect| rect.y_range().contains(row.center().y))
+        })
+        .expect("painted text")
+}
+
+#[test]
+fn a_truncated_name_stops_short_of_its_stats() {
+    const NAME: &str = "a_file_name_far_too_long_to_fit_in_the_sidebar_next_to_its_stats.rs";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (left, right) = (dir.path().join("left"), dir.path().join("right"));
+    std::fs::create_dir_all(&left).expect("mkdir");
+    std::fs::create_dir_all(&right).expect("mkdir");
+    std::fs::write(left.join(NAME), "old\n".repeat(1000)).expect("write");
+    std::fs::write(right.join(NAME), "new\n".repeat(1200)).expect("write");
+    let mut harness = harness(load(&left, &right), crate::ui::file_list::show);
+
+    let name = harness.get_by_label(NAME).rect();
+    let gap = painted_text_rect(&harness, "+1200", name).left() - name.right();
+    // Elision cuts whole glyphs, so the name may stop up to one glyph short.
+    let spacing = egui::Spacing::default().item_spacing.x;
+    let font = egui::TextStyle::Body.resolve(&harness.ctx.global_style());
+    let glyph = harness.ctx.fonts_mut(|f| f.glyph_width(&font, 'a'));
+    assert!(
+        (spacing..spacing + glyph).contains(&gap),
+        "name ends {gap}px before the stats"
+    );
+
+    harness.get_by_label(NAME).hover();
+    harness.run();
+    assert_eq!(
+        harness.query_all_by_label(NAME).count(),
+        2,
+        "the full name shows in a tooltip"
+    );
+}

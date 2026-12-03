@@ -1,8 +1,11 @@
 use crate::app::AppState;
+use crate::domain::diff::DiffStat;
 use crate::domain::file_diff::Placeholder;
+use crate::domain::file_pair::FileChangeKind;
 use crate::domain::file_tree::{FlatDir, FlatEntryKind};
 use eframe::egui;
-use std::fmt::Write;
+use eframe::egui::emath::GuiRounding as _;
+use std::sync::Arc;
 
 use super::common::{
     COLOR_ADDED, COLOR_DELETED, COLOR_PERMISSION, icon_dir_collapsed, icon_dir_expanded,
@@ -12,8 +15,6 @@ use super::common::{
 const DIR_COLOR: egui::Color32 = egui::Color32::from_rgb(0x8B, 0x94, 0x9E);
 const INDENT_PX: f32 = 14.0;
 const ACCENT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x00, 0x78, 0xD4);
-/// Label text for binary files (used in stats area measurement and rendering).
-const BIN_LABEL: &str = "BIN";
 /// Minimum width for the sidebar panel.
 pub const SIDEBAR_MIN_WIDTH: f32 = 150.0;
 
@@ -269,7 +270,7 @@ fn rows(ui: &mut egui::Ui, state: &AppState, style: RowStyle) -> Option<RowActio
                 let entry = &flat[i];
                 let indent = entry.depth as f32 * INDENT_PX;
                 let row_action = match &entry.kind {
-                    FlatEntryKind::Dir(dir) => dir_row(ui, grid.slot(i), state, dir, indent, style),
+                    FlatEntryKind::Dir(dir) => dir_row(ui, grid.slot(i), state, dir, indent),
                     FlatEntryKind::File { name, file_idx } => {
                         file_row(ui, grid.slot(i), state, *file_idx, name, indent, style)
                     }
@@ -287,7 +288,6 @@ fn dir_row(
     state: &AppState,
     dir: &FlatDir,
     indent: f32,
-    style: RowStyle,
 ) -> Option<RowAction> {
     let nerd_font = state.settings.behavior.use_nerdfont_icons;
     let row = clickable_row(ui, slot, ("dir", &dir.dir_path), |ui| {
@@ -297,21 +297,13 @@ fn dir_row(
         } else {
             icon_dir_collapsed(nerd_font)
         };
-        ui.add(egui::Label::new(egui::RichText::new(arrow).color(DIR_COLOR)).selectable(false));
+        let arrow = egui::RichText::new(arrow).color(DIR_COLOR);
+        PaintedText::plain(text_galley(ui, arrow, egui::Align::LEFT)).add(ui);
         // Truncated in the remaining space; egui shows a tooltip when elided.
-        let remaining = ui.available_width();
-        ui.allocate_ui_with_layout(
-            egui::vec2(remaining, style.content_height),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!("{}/", dir.name)).color(DIR_COLOR),
-                    )
-                    .selectable(false)
-                    .truncate(),
-                );
-            },
+        ui.add(
+            egui::Label::new(egui::RichText::new(format!("{}/", dir.name)).color(DIR_COLOR))
+                .selectable(false)
+                .truncate(),
         );
     });
 
@@ -401,13 +393,11 @@ fn render_file_row_inner(
     } = style;
     let is_selected = file_idx == state.selected_file();
     let pair = &state.file_pairs[file_idx];
-    let kind = pair.kind;
     let reviewed = state.review_state.is_reviewed(&pair.relative_path);
     let stat = state.diff_stats.get(file_idx).copied().flatten();
-    ui.set_min_width(ui.available_width());
 
     // Accent gutter: always reserve space, only paint for selected.
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(2.0, content_height), egui::Sense::hover());
+    let (_, rect) = ui.allocate_space(egui::vec2(2.0, content_height));
     if is_selected {
         ui.painter().rect_filled(rect, 0.0, ACCENT_COLOR);
     }
@@ -422,155 +412,231 @@ fn render_file_row_inner(
         cb_response.surrender_focus();
     }
 
-    // Colored change kind badge (with permission indicator).
-    let has_mode_change = state.file_pairs[file_idx].mode_change().is_some();
-    let perm_only = has_mode_change && stat.is_some_and(|s| s.added == 0 && s.deleted == 0);
-    if perm_only {
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new("P")
-                    .color(COLOR_PERMISSION)
-                    .strong()
-                    .monospace(),
-            )
-            .selectable(false),
-        );
-    } else {
-        let (symbol, color) = kind_symbol_colored(kind);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(symbol)
-                    .color(color)
-                    .strong()
-                    .monospace(),
-            )
-            .selectable(false),
-        );
-        if has_mode_change {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new("P")
-                        .color(COLOR_PERMISSION)
-                        .strong()
-                        .monospace(),
-                )
-                .selectable(false),
-            );
-        }
-    }
-
-    // Filename + diff stats.
     let is_binary = state
         .diff_cache
         .get(&file_idx)
         .is_some_and(|d| d.placeholder == Some(Placeholder::Binary));
-    let stat_text = if is_binary {
-        Some(BIN_LABEL.to_string())
-    } else if let Some(s) = stat {
-        let mut t = String::new();
-        if s.added > 0 {
-            let _ = write!(t, "+{}", s.added);
-        }
-        if s.added > 0 && s.deleted > 0 {
-            t.push(' ');
-        }
-        if s.deleted > 0 {
-            let _ = write!(t, "-{}", s.deleted);
-        }
-        if t.is_empty() { None } else { Some(t) }
-    } else {
-        None
-    };
+    let summary = RowSummary::new(pair.kind, pair.mode_change().is_some(), is_binary, stat);
 
-    let stat_width = if let Some(ref t) = stat_text {
-        let galley = ui.painter().layout_no_wrap(
-            t.clone(),
-            egui::FontId::monospace(font_size * 0.85),
-            egui::Color32::WHITE,
-        );
-        galley.size().x + ui.spacing().item_spacing.x * 2.0
-    } else {
-        0.0
-    };
-    let name_width = (ui.available_width() - stat_width).max(30.0);
+    let badges = [
+        summary.kind.map(kind_symbol_colored),
+        summary.perm.then_some(("P", COLOR_PERMISSION)),
+    ];
+    for (symbol, color) in badges.into_iter().flatten() {
+        let text = egui::RichText::new(symbol)
+            .color(color)
+            .strong()
+            .monospace();
+        PaintedText::plain(text_galley(ui, text, egui::Align::LEFT)).add(ui);
+    }
 
-    let text = if is_selected {
+    let stats_layout = StatsLayout::new(ui, summary.stats, font_size);
+    let name_width = (ui.available_width() - stats_layout.width()).max(30.0);
+    let name_text = if is_selected {
         egui::RichText::new(name).strong()
     } else {
         egui::RichText::new(name)
     };
-    ui.allocate_ui_with_layout(
-        egui::vec2(name_width, content_height),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.add(egui::Label::new(text).selectable(false).truncate());
-        },
+    // Truncated to leave room for the stats; egui shows a tooltip when elided.
+    let name_galley = egui::WidgetText::from(name_text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        name_width,
+        egui::FontSelection::Default,
     );
+    ui.add(egui::Label::new(name_galley).selectable(false));
 
-    // Diff stats (right-aligned in remaining space).
-    if stat_text.is_some() {
-        let remaining = ui.available_width();
-        if remaining > 10.0 {
-            ui.allocate_ui_with_layout(
-                egui::vec2(remaining, content_height),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    if is_binary {
-                        render_bin_pill(ui, font_size);
-                    } else if let Some(s) = stat {
-                        if s.deleted > 0 {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(format!("-{}", s.deleted))
-                                        .color(COLOR_DELETED)
-                                        .small()
-                                        .monospace(),
-                                )
-                                .selectable(false),
-                            );
-                        }
-                        if s.added > 0 {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(format!("+{}", s.added))
-                                        .color(COLOR_ADDED)
-                                        .small()
-                                        .monospace(),
-                                )
-                                .selectable(false),
-                            );
-                        }
-                    }
-                },
-            );
-        }
+    // Right-aligned in the remaining space, if there is any to speak of.
+    let remaining = ui.available_width();
+    if !stats_layout.is_empty() && remaining > 10.0 {
+        let area = ui.layout().align_size_within_rect(
+            egui::vec2(remaining, content_height),
+            ui.available_rect_before_wrap(),
+        );
+        stats_layout.paint(ui, area);
     }
 
     cb_clicked
 }
 
-/// Render the "BIN" pill badge (rounded background with white text).
-fn render_bin_pill(ui: &mut egui::Ui, font_size: f32) {
-    let font = egui::FontId::monospace(font_size * 0.85);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(BIN_LABEL.to_string(), font, egui::Color32::WHITE);
-    let text_size = galley.size();
-    let pad = egui::vec2(4.0, 2.0);
-    let pill_size = text_size + pad * 2.0;
-    let (pill_rect, _) = ui.allocate_exact_size(pill_size, egui::Sense::hover());
-    ui.painter().rect_filled(
-        pill_rect,
-        egui::CornerRadius::same(3),
-        egui::Color32::from_gray(0x44),
-    );
-    ui.painter()
-        .galley(pill_rect.min + pad, galley, egui::Color32::TRANSPARENT);
+/// What a file row says beside its name: badges before it, stats after.
+#[derive(Debug, PartialEq)]
+struct RowSummary {
+    /// Left out when only the permissions changed.
+    kind: Option<FileChangeKind>,
+    perm: bool,
+    stats: Stats,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stats {
+    Empty,
+    Binary,
+    Lines(DiffStat),
+}
+
+impl RowSummary {
+    fn new(
+        kind: FileChangeKind,
+        mode_changed: bool,
+        is_binary: bool,
+        stat: Option<DiffStat>,
+    ) -> Self {
+        let perm_only = mode_changed && stat.is_some_and(|s| s.added == 0 && s.deleted == 0);
+        let stats = match stat {
+            _ if is_binary => Stats::Binary,
+            Some(s) if s.added > 0 || s.deleted > 0 => Stats::Lines(s),
+            _ => Stats::Empty,
+        };
+        Self {
+            kind: (!perm_only).then_some(kind),
+            perm: mode_changed,
+            stats,
+        }
+    }
+}
+
+/// Text painted without a widget behind it.
+struct PaintedText {
+    galley: Arc<egui::Galley>,
+    pill: bool,
+}
+
+const PILL_PAD: egui::Vec2 = egui::vec2(4.0, 2.0);
+
+impl PaintedText {
+    fn plain(galley: Arc<egui::Galley>) -> Self {
+        Self {
+            galley,
+            pill: false,
+        }
+    }
+
+    /// On a rounded background, like a tag.
+    fn pill(galley: Arc<egui::Galley>) -> Self {
+        Self { galley, pill: true }
+    }
+
+    fn size(&self) -> egui::Vec2 {
+        let pad = if self.pill {
+            PILL_PAD * 2.0
+        } else {
+            egui::Vec2::ZERO
+        };
+        self.galley.size() + pad
+    }
+
+    /// Place it in `ui`'s layout, as a widget of its size would be.
+    fn add(&self, ui: &mut egui::Ui) {
+        let (_, rect) = ui.allocate_space(self.size());
+        self.paint(ui, rect);
+    }
+
+    fn paint(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let mut text_rect = rect;
+        if self.pill {
+            let fill = egui::Color32::from_gray(0x44);
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(3), fill);
+            text_rect = rect.shrink2(PILL_PAD);
+        }
+        // Anchored like `Label`: aligned galleys snap their rows to pixels.
+        let pos = match self.galley.job.halign {
+            egui::Align::LEFT => text_rect.left_top(),
+            egui::Align::Center => text_rect.center_top(),
+            egui::Align::RIGHT => text_rect.right_top(),
+        };
+        ui.painter()
+            .galley(pos, Arc::clone(&self.galley), ui.visuals().text_color());
+    }
+}
+
+/// Lay out `text` as a non-wrapping `Label` would.
+fn text_galley(ui: &egui::Ui, text: egui::RichText, halign: egui::Align) -> Arc<egui::Galley> {
+    let text = egui::WidgetText::from(text);
+    let mut job = Arc::unwrap_or_clone(text.into_layout_job(
+        ui.style(),
+        egui::FontSelection::Default,
+        ui.text_valign(),
+    ));
+    job.halign = halign;
+    ui.fonts_mut(|fonts| fonts.layout_job(job))
+}
+
+/// A row's stats laid out once, to size the name and then to be painted.
+struct StatsLayout {
+    /// Rightmost first.
+    texts: [Option<PaintedText>; 2],
+    spacing: f32,
+}
+
+impl StatsLayout {
+    fn new(ui: &egui::Ui, stats: Stats, font_size: f32) -> Self {
+        let count = |n: usize, sign, color| {
+            (n > 0).then(|| {
+                let text = egui::RichText::new(format!("{sign}{n}"))
+                    .color(color)
+                    .monospace();
+                PaintedText::plain(text_galley(ui, text, egui::Align::RIGHT))
+            })
+        };
+        let texts = match stats {
+            Stats::Empty => [None, None],
+            Stats::Binary => [
+                Some(PaintedText::pill(ui.painter().layout_no_wrap(
+                    "BIN".to_owned(),
+                    egui::FontId::monospace(font_size * 0.85),
+                    egui::Color32::WHITE,
+                ))),
+                None,
+            ],
+            Stats::Lines(s) => [
+                count(s.deleted, '-', COLOR_DELETED),
+                count(s.added, '+', COLOR_ADDED),
+            ],
+        };
+        Self {
+            texts,
+            spacing: ui.spacing().item_spacing.x,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.texts.iter().all(Option::is_none)
+    }
+
+    /// Each text with how far its right edge sits from the stats' right edge.
+    fn placed(&self) -> impl Iterator<Item = (&PaintedText, f32)> {
+        self.texts.iter().flatten().scan(0.0, |inset, text| {
+            let at = *inset;
+            *inset += text.size().x + self.spacing;
+            Some((text, at))
+        })
+    }
+
+    /// The stats' width, with the gap that separates them from the name.
+    fn width(&self) -> f32 {
+        self.placed()
+            .last()
+            .map_or(0.0, |(text, at)| at + text.size().x + self.spacing)
+    }
+
+    /// Paint from `area`'s right edge leftwards, spaced like widgets.
+    fn paint(&self, ui: &egui::Ui, area: egui::Rect) {
+        for (text, inset) in self.placed() {
+            let rect = egui::Align2::RIGHT_CENTER
+                .align_size_within_rect(text.size(), area.with_max_x(area.right() - inset))
+                .round_ui();
+            text.paint(ui, rect);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{RowGrid, RowStyle};
+    use super::{RowGrid, RowStyle, RowSummary, Stats};
+    use crate::domain::diff::DiffStat;
+    use crate::domain::file_pair::FileChangeKind::{Added, Modified};
     use eframe::egui::{Rangef, pos2, style::Spacing};
 
     #[test]
@@ -613,5 +679,44 @@ mod tests {
         );
         assert_eq!(rows(-50.0, 100.0, 50), 0..5, "overscroll above the top");
         assert_eq!(rows(2000.0, 2300.0, 10), 10..10, "viewport past the end");
+    }
+
+    #[test]
+    fn row_summary() {
+        let stat = |added, deleted| Some(DiffStat { added, deleted });
+        let summary = |kind, perm, stats| RowSummary { kind, perm, stats };
+        let lines = |added, deleted| Stats::Lines(DiffStat { added, deleted });
+        assert_eq!(
+            RowSummary::new(Modified, false, false, stat(3, 1)),
+            summary(Some(Modified), false, lines(3, 1))
+        );
+        assert_eq!(
+            RowSummary::new(Added, false, false, stat(12, 0)),
+            summary(Some(Added), false, lines(12, 0))
+        );
+        assert_eq!(
+            RowSummary::new(Modified, true, false, stat(0, 0)),
+            summary(None, true, Stats::Empty),
+            "permission-only change"
+        );
+        assert_eq!(
+            RowSummary::new(Modified, true, false, stat(1, 1)),
+            summary(Some(Modified), true, lines(1, 1)),
+            "permission and content change"
+        );
+        assert_eq!(
+            RowSummary::new(Modified, true, false, None),
+            summary(Some(Modified), true, Stats::Empty),
+            "permission change, stats not computed"
+        );
+        assert_eq!(
+            RowSummary::new(Modified, true, true, None),
+            summary(Some(Modified), true, Stats::Binary),
+            "binary files have no line stats"
+        );
+        assert_eq!(
+            RowSummary::new(Modified, false, false, None),
+            summary(Some(Modified), false, Stats::Empty)
+        );
     }
 }
