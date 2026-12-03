@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 /// A node in the file tree. Either a directory (with children) or a file (leaf).
@@ -6,7 +7,7 @@ use std::path::Path;
 enum TreeNode {
     Dir {
         /// Directory name (just the component, not full path).
-        name: String,
+        name: OsString,
         /// Children sorted by name, with directories and files interleaved.
         children: Vec<TreeNode>,
         /// Whether this directory is expanded in the UI.
@@ -14,7 +15,7 @@ enum TreeNode {
     },
     File {
         /// File name (just the component).
-        name: String,
+        name: OsString,
         /// Index into the flat `file_pairs` list.
         file_idx: usize,
     },
@@ -58,6 +59,8 @@ pub struct FileTree {
     roots: Vec<TreeNode>,
     excluded: Vec<bool>,
     rows: Vec<FlatEntry>,
+    /// Every file in display order, collapsed or excluded alike.
+    order: Vec<usize>,
 }
 
 impl FileTree {
@@ -67,10 +70,13 @@ impl FileTree {
         let roots = build_tree(&paths);
         let excluded = vec![false; paths.len()];
         let rows = flatten_tree(&roots, &excluded);
+        let mut order = Vec::with_capacity(paths.len());
+        collect_files(&roots, &mut order);
         Self {
             roots,
             excluded,
             rows,
+            order,
         }
     }
 
@@ -81,6 +87,30 @@ impl FileTree {
 
     pub fn is_excluded(&self, file_idx: usize) -> bool {
         self.excluded[file_idx]
+    }
+
+    /// Non-excluded files in display order, inside collapsed dirs too.
+    pub fn files(&self) -> impl Iterator<Item = usize> + '_ {
+        self.shown(&self.order)
+    }
+
+    /// Non-excluded files below `file` in display order, then from the top.
+    pub fn files_after(&self, file: usize) -> impl Iterator<Item = usize> + '_ {
+        let (before, after) = self.around(file);
+        self.shown(after).chain(self.shown(before))
+    }
+
+    /// The files before and after `file` in display order; none either side
+    /// of a file the tree doesn't hold.
+    fn around(&self, file: usize) -> (&[usize], &[usize]) {
+        match self.order.iter().position(|&f| f == file) {
+            Some(place) => (&self.order[..place], &self.order[place + 1..]),
+            None => (&[], &[]),
+        }
+    }
+
+    fn shown<'a>(&'a self, files: &'a [usize]) -> impl DoubleEndedIterator<Item = usize> + 'a {
+        files.iter().copied().filter(|&f| !self.excluded[f])
     }
 
     /// Collapse or expand the directory at `path` (child indices from the root).
@@ -106,91 +136,68 @@ impl FileTree {
 
 /// BTreeMap key: children sort by name, directories and files interleaved.
 /// A file sorts after a directory with the same name (`is_file`: false < true).
+/// Names stay `OsString` so paths that differ only in non-UTF-8 bytes stay apart.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct TreeKey {
-    name: String,
+    name: OsString,
     is_file: bool,
 }
 
 /// Intermediate builder for constructing the tree.
 enum DirBuilder {
     Dir(BTreeMap<TreeKey, DirBuilder>),
-    Leaf(String, usize),
+    Leaf(usize),
 }
 
 /// Build a tree from flat file paths.
 /// Each path component becomes a directory node; the final component is a file leaf.
 fn build_tree(paths: &[&Path]) -> Vec<TreeNode> {
     let mut root: BTreeMap<TreeKey, DirBuilder> = BTreeMap::new();
-
     for (file_idx, path) in paths.iter().enumerate() {
-        let components: Vec<&str> = path
+        let components: Vec<&OsStr> = path
             .components()
-            .filter_map(|c| c.as_os_str().to_str())
+            .map(std::path::Component::as_os_str)
             .collect();
-
-        if components.is_empty() {
-            continue;
-        }
-
-        if components.len() == 1 {
-            let key = TreeKey {
-                name: components[0].to_string(),
-                is_file: true,
-            };
-            root.entry(key)
-                .or_insert_with(|| DirBuilder::Leaf(components[0].to_string(), file_idx));
-        } else {
+        if !components.is_empty() {
             insert_into_tree(&mut root, &components, file_idx);
         }
     }
-
     builder_to_nodes(root)
 }
 
-fn insert_into_tree(map: &mut BTreeMap<TreeKey, DirBuilder>, components: &[&str], file_idx: usize) {
-    let name = components[0];
-
-    if components.len() == 1 {
-        let key = TreeKey {
-            name: name.to_string(),
-            is_file: true,
-        };
-        map.entry(key)
-            .or_insert_with(|| DirBuilder::Leaf(name.to_string(), file_idx));
-    } else {
-        let key = TreeKey {
-            name: name.to_string(),
-            is_file: false,
-        };
-        let entry = map
-            .entry(key)
-            .or_insert_with(|| DirBuilder::Dir(BTreeMap::new()));
-        if let DirBuilder::Dir(children) = entry {
-            insert_into_tree(children, &components[1..], file_idx);
-        }
+fn insert_into_tree(
+    map: &mut BTreeMap<TreeKey, DirBuilder>,
+    components: &[&OsStr],
+    file_idx: usize,
+) {
+    let key = TreeKey {
+        name: components[0].to_owned(),
+        is_file: components.len() == 1,
+    };
+    if key.is_file {
+        map.insert(key, DirBuilder::Leaf(file_idx));
+    } else if let DirBuilder::Dir(children) = map
+        .entry(key)
+        .or_insert_with(|| DirBuilder::Dir(BTreeMap::new()))
+    {
+        insert_into_tree(children, &components[1..], file_idx);
     }
 }
 
 fn builder_to_nodes(map: BTreeMap<TreeKey, DirBuilder>) -> Vec<TreeNode> {
-    let mut nodes = Vec::new();
-
-    for (key, builder) in map {
-        match builder {
-            DirBuilder::Dir(children) => {
-                nodes.push(TreeNode::Dir {
-                    name: key.name,
-                    children: builder_to_nodes(children),
-                    expanded: true,
-                });
-            }
-            DirBuilder::Leaf(name, file_idx) => {
-                nodes.push(TreeNode::File { name, file_idx });
-            }
-        }
-    }
-
-    nodes
+    map.into_iter()
+        .map(|(key, builder)| match builder {
+            DirBuilder::Dir(children) => TreeNode::Dir {
+                name: key.name,
+                children: builder_to_nodes(children),
+                expanded: true,
+            },
+            DirBuilder::Leaf(file_idx) => TreeNode::File {
+                name: key.name,
+                file_idx,
+            },
+        })
+        .collect()
 }
 
 /// The rows to render: a file shows unless excluded; a dir shows if it holds
@@ -235,7 +242,7 @@ fn flatten_recursive(
                 result.push(FlatEntry {
                     depth,
                     kind: FlatEntryKind::Dir(FlatDir {
-                        name: name.clone(),
+                        name: name.to_string_lossy().into_owned(),
                         path: path.clone(),
                         expanded: *expanded,
                         dir_path: dir_path.clone(),
@@ -252,7 +259,7 @@ fn flatten_recursive(
                     result.push(FlatEntry {
                         depth,
                         kind: FlatEntryKind::File {
-                            name: name.clone(),
+                            name: name.to_string_lossy().into_owned(),
                             file_idx: *file_idx,
                         },
                     });
@@ -260,6 +267,15 @@ fn flatten_recursive(
             }
         }
         path.pop();
+    }
+}
+
+fn collect_files(nodes: &[TreeNode], order: &mut Vec<usize>) {
+    for node in nodes {
+        match node {
+            TreeNode::Dir { children, .. } => collect_files(children, order),
+            TreeNode::File { file_idx, .. } => order.push(*file_idx),
+        }
     }
 }
 
@@ -444,5 +460,65 @@ mod tests {
         assert_eq!(tree.rows(), fresh(&tree));
         assert_eq!(names(tree.rows()), ["a.rs", "tests", "d.rs"]);
         assert!(tree.is_excluded(1) && !tree.is_excluded(3));
+    }
+
+    #[test]
+    fn files_follow_the_sidebar_not_the_indices() {
+        // A rename keeps its old path's index: src/z.rs became src/a.rs.
+        let mut tree = FileTree::new([
+            Path::new("b.rs"),
+            Path::new("src/m.rs"),
+            Path::new("src/a.rs"),
+            Path::new("foo"),
+            Path::new("foo/x.rs"),
+        ]);
+        // A dir sorts before a file of the same name.
+        let display = [0, 4, 3, 2, 1];
+        assert_eq!(tree.files().collect::<Vec<_>>(), display);
+
+        // Collapsing changes the rows, not the order.
+        tree.toggle_dir(&[1]);
+        assert_eq!(
+            names(tree.rows()),
+            ["b.rs", "foo", "foo", "src", "a.rs", "m.rs"]
+        );
+        assert_eq!(tree.files().collect::<Vec<_>>(), display);
+
+        assert_eq!(tree.files_after(0).collect::<Vec<_>>(), [4, 3, 2, 1]);
+        assert_eq!(tree.files_after(2).collect::<Vec<_>>(), [1, 0, 4, 3]);
+    }
+
+    #[test]
+    fn files_skip_the_excluded() {
+        let mut tree = FileTree::new([Path::new("a.rs"), Path::new("src/b.rs"), Path::new("z.rs")]);
+        tree.exclude([1]);
+        assert_eq!(tree.files().collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(tree.files_after(0).collect::<Vec<_>>(), [2]);
+        // An excluded file still has a place to walk from.
+        assert_eq!(tree.files_after(1).collect::<Vec<_>>(), [2, 0]);
+        assert_eq!(tree.files_after(3).count(), 0, "not a file in the tree");
+    }
+
+    #[test]
+    fn non_utf8_names_keep_their_own_rows() {
+        use std::os::unix::ffi::OsStrExt;
+        fn path(bytes: &[u8]) -> &Path {
+            Path::new(OsStr::from_bytes(bytes))
+        }
+        let tree = FileTree::new([
+            path(b"dir/\xff.rs"),
+            path(b"dir/\xfe.rs"),
+            path(b"\xfd/a.rs"),
+        ]);
+        assert_eq!(
+            names(tree.rows()),
+            ["dir", "\u{fffd}.rs", "\u{fffd}.rs", "\u{fffd}", "a.rs"]
+        );
+        assert_eq!(tree.files().collect::<Vec<_>>(), [1, 0, 2]);
+        // Excluding by the row's dir path must match the real bytes.
+        let FlatEntryKind::Dir(dir) = &tree.rows()[3].kind else {
+            panic!("a dir row");
+        };
+        assert_eq!(dir.dir_path, path(b"\xfd"));
     }
 }

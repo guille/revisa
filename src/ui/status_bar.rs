@@ -147,9 +147,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
         help_btn.on_hover_text("Toggle help (?)");
 
         // "Next" button.
-        let is_reviewed = state
-            .review_state
-            .is_reviewed(&state.selected_pair().relative_path);
+        let is_reviewed = state.is_reviewed(state.selected_file());
         let next_label = if is_reviewed {
             "→ Next".to_string()
         } else {

@@ -110,7 +110,8 @@ impl BgSender {
 /// Top-level application state shared between all UI panels.
 pub struct AppState {
     pub file_pairs: Vec<FilePair>,
-    pub review_state: ReviewState,
+    /// Private so every change goes through a method that refreshes the counts.
+    review_state: ReviewState,
     /// Index into `file_pairs` of the currently selected file. Private so every
     /// switch goes through a method that keeps the search highlights in sync.
     selected_file: usize,
@@ -162,8 +163,6 @@ pub struct AppState {
     pub editor_cmd: Option<String>,
     /// Timestamp when the path was last copied to clipboard (for feedback indicator).
     pub copied_at: Option<std::time::Instant>,
-    /// Directories excluded from the UI (relative path prefixes).
-    excluded_dirs: Vec<std::path::PathBuf>,
     /// Cached visible file count (invalidated on exclusion change).
     pub cached_visible_count: usize,
     /// Cached number of reviewed files (excluding excluded dirs).
@@ -246,7 +245,6 @@ impl AppState {
     #[allow(clippy::too_many_arguments)]
     fn build(
         file_pairs: Vec<FilePair>,
-        review_state: ReviewState,
         highlighter: Arc<Highlighter>,
         settings: crate::domain::settings::Settings,
         diff_view_ctx: crate::ui::diff_view::DiffViewCtx,
@@ -260,8 +258,8 @@ impl AppState {
         let tree = FileTree::new(file_pairs.iter().map(|fp| fp.relative_path.as_path()));
         let file_pairs_len = file_pairs.len();
         Self {
+            review_state: ReviewState::new(file_pairs_len),
             file_pairs,
-            review_state,
             selected_file: 0,
             scroll: ScrollState {
                 max_x: f32::MAX,
@@ -293,7 +291,6 @@ impl AppState {
                 .or_else(|| std::env::var("VISUAL").ok())
                 .or_else(|| std::env::var("EDITOR").ok()),
             copied_at: None,
-            excluded_dirs: Vec::new(),
             cached_visible_count: file_pairs_len,
             cached_reviewed_count: 0,
             cached_total_added: total_added,
@@ -311,12 +308,7 @@ impl AppState {
         }
     }
 
-    pub fn new(
-        preload: Preload,
-        review_state: ReviewState,
-        ctx: eframe::egui::Context,
-        font_variants: FontVariants,
-    ) -> Self {
+    pub fn new(preload: Preload, ctx: eframe::egui::Context, font_variants: FontVariants) -> Self {
         let Preload {
             file_pairs,
             settings,
@@ -352,7 +344,6 @@ impl AppState {
 
         Self::build(
             file_pairs,
-            review_state,
             highlighter,
             settings,
             diff_view_ctx,
@@ -511,7 +502,7 @@ impl AppState {
 
     /// Create state for testing (no background thread, no egui context needed).
     #[cfg(test)]
-    pub fn new_for_test(file_pairs: Vec<FilePair>, review_state: ReviewState) -> Self {
+    pub fn new_for_test(file_pairs: Vec<FilePair>) -> Self {
         let highlighter = Arc::new(Highlighter::new(None));
         let defaults = crate::domain::settings::Settings::default();
         let phase1: Vec<PairDiff> = file_pairs
@@ -536,7 +527,6 @@ impl AppState {
         );
         Self::build(
             file_pairs,
-            review_state,
             highlighter,
             defaults,
             diff_view_ctx,
@@ -558,12 +548,23 @@ impl AppState {
         &self.file_pairs[self.selected_file]
     }
 
+    pub fn is_reviewed(&self, file: usize) -> bool {
+        self.review_state.is_reviewed(file)
+    }
+
+    pub fn toggle_reviewed(&mut self, file: usize) {
+        self.review_state.toggle(file);
+        self.refresh_review_counts();
+    }
+
     /// Recompute cached review/visible counts. Call after review state or exclusion changes.
-    pub fn refresh_review_counts(&mut self) {
-        self.cached_visible_count = self.review_state.total_count_excluding(&self.excluded_dirs);
+    fn refresh_review_counts(&mut self) {
+        self.cached_visible_count = self.tree.files().count();
         self.cached_reviewed_count = self
-            .review_state
-            .reviewed_count_excluding(&self.excluded_dirs);
+            .tree
+            .files()
+            .filter(|&i| self.review_state.is_reviewed(i))
+            .count();
         // Recompute aggregate diff stats for visible (non-excluded) files.
         let mut added = 0usize;
         let mut deleted = 0usize;
@@ -807,23 +808,17 @@ impl AppState {
     /// Mark current file as reviewed and select next unreviewed file.
     /// With nothing left to advance to, re-surface the review-complete popup.
     pub fn mark_reviewed_and_next(&mut self) {
-        let path = self.selected_pair().relative_path.clone();
-        self.review_state.mark_reviewed(&path);
+        self.review_state.mark_reviewed(self.selected_file);
         let next = self
-            .review_state
-            .next_unreviewed_after_excluding(&path, &self.excluded_dirs)
-            .cloned();
+            .tree
+            .files_after(self.selected_file)
+            .find(|&i| !self.review_state.is_reviewed(i));
         if next.is_none() {
             self.review_complete.dismissed = false;
         }
         self.refresh_review_counts();
-        if let Some(next) = next
-            && let Some(idx) = self
-                .file_pairs
-                .iter()
-                .position(|fp| fp.relative_path == next)
-        {
-            self.select_file(idx);
+        if let Some(next) = next {
+            self.select_file(next);
         }
     }
 
@@ -871,10 +866,6 @@ impl AppState {
         });
         if !would_remain {
             return false;
-        }
-        // Dedup check.
-        if !self.excluded_dirs.iter().any(|d| d == dir) {
-            self.excluded_dirs.push(dir.to_path_buf());
         }
         let under_dir = self.file_pairs.iter().enumerate();
         let under_dir = under_dir.filter(|(_, fp)| fp.relative_path.starts_with(dir));
@@ -1040,10 +1031,7 @@ mod tests {
     }
 
     fn make_state(names: &[&str]) -> AppState {
-        let pairs = make_pairs(names);
-        let paths: Vec<PathBuf> = pairs.iter().map(|p| p.relative_path.clone()).collect();
-        let review = ReviewState::new(paths);
-        AppState::new_for_test(pairs, review)
+        AppState::new_for_test(make_pairs(names))
     }
 
     #[test]
@@ -1173,15 +1161,51 @@ mod tests {
         let mut s = make_state(&["a.rs", "b.rs", "c.rs"]);
         // Mark a.rs reviewed, should advance to b.rs
         s.mark_reviewed_and_next();
-        assert!(s.review_state.is_reviewed(Path::new("a.rs")));
+        assert!(s.is_reviewed(0));
         assert_eq!(s.selected_file, 1);
+    }
+
+    #[test]
+    fn mark_reviewed_and_next_follows_the_sidebar() {
+        // src/a.rs is a rename from src/z.rs: its index sits after src/m.rs,
+        // its row before it.
+        let mut s = make_state(&["b.rs", "src/m.rs", "src/a.rs"]);
+        s.mark_reviewed_and_next();
+        assert_eq!(s.selected_file, 2, "b.rs → src/a.rs, one row down");
+        s.mark_reviewed_and_next();
+        assert_eq!(s.selected_file, 1);
+    }
+
+    #[test]
+    fn mark_reviewed_and_next_skips_reviewed_and_excluded_files_and_wraps() {
+        let mut s = make_state(&["a.rs", "b.rs", "src/c.rs", "z.rs"]);
+        assert!(s.exclude_dir(Path::new("src")));
+        s.toggle_reviewed(3);
+        s.select_file(1);
+        s.mark_reviewed_and_next();
+        assert_eq!(s.selected_file, 0);
+        s.mark_reviewed_and_next();
+        assert_eq!(s.selected_file, 0, "nothing left to advance to");
+        assert!(s.review_complete.show);
+    }
+
+    #[test]
+    fn review_counts_leave_out_excluded_files() {
+        let mut s = make_state(&["src/a.rs", "src/b.rs", "tests/c.rs"]);
+        s.toggle_reviewed(0);
+        s.toggle_reviewed(2);
+        assert_eq!((s.cached_reviewed_count, s.cached_visible_count), (2, 3));
+        assert!(s.exclude_dir(Path::new("src")));
+        assert_eq!((s.cached_reviewed_count, s.cached_visible_count), (1, 1));
+        s.toggle_reviewed(2);
+        assert_eq!((s.cached_reviewed_count, s.cached_visible_count), (0, 1));
     }
 
     #[test]
     fn mark_reviewed_and_next_all_reviewed() {
         let mut s = make_state(&["a.rs", "b.rs"]);
-        s.review_state.mark_reviewed(Path::new("a.rs"));
-        s.review_state.mark_reviewed(Path::new("b.rs"));
+        s.toggle_reviewed(0);
+        s.toggle_reviewed(1);
         // All reviewed — should stay on current file
         let before = s.selected_file;
         s.mark_reviewed_and_next();
@@ -1191,9 +1215,8 @@ mod tests {
     #[test]
     fn mark_reviewed_and_next_retriggers_dismissed_popup() {
         let mut s = make_state(&["a.rs", "b.rs"]);
-        s.review_state.mark_reviewed(Path::new("a.rs"));
-        s.review_state.mark_reviewed(Path::new("b.rs"));
-        s.refresh_review_counts();
+        s.toggle_reviewed(0);
+        s.toggle_reviewed(1);
         // Popup dismissed via "Go back".
         s.review_complete.show = false;
         s.review_complete.dismissed = true;
@@ -1286,7 +1309,7 @@ mod tests {
         let mut s = make_state(&["src/a.rs", "src/b.rs"]);
         // Excluding "src" would hide everything — should be rejected.
         assert!(!s.exclude_dir(Path::new("src")));
-        assert_eq!(s.excluded_dirs, [] as [std::path::PathBuf; 0]);
+        assert!(!s.is_file_excluded(0) && !s.is_file_excluded(1));
     }
 
     #[test]
@@ -1296,7 +1319,7 @@ mod tests {
         assert!(s.exclude_dir(Path::new("tests")));
         // Excluding "lib" would hide the last visible file — should be rejected.
         assert!(!s.exclude_dir(Path::new("lib")));
-        assert!(!s.excluded_dirs.contains(&PathBuf::from("lib")));
+        assert!(!s.is_file_excluded(2));
     }
 
     /// `Preload::new` builds placeholders for oversized and binary files up
@@ -1304,7 +1327,6 @@ mod tests {
     #[test]
     fn new_builds_placeholders_for_large_and_binary_files() {
         use crate::domain::file_pair::walk_and_pair;
-        use crate::domain::review_state::ReviewState;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let (left, right) = (dir.path().join("left"), dir.path().join("right"));
@@ -1355,10 +1377,8 @@ mod tests {
             },
             ..defaults
         };
-        let review = ReviewState::new(pairs.iter().map(|p| p.relative_path.clone()).collect());
         let state = AppState::new(
             Preload::new(pairs, None, settings),
-            review,
             eframe::egui::Context::default(),
             FontVariants {
                 has_bold: false,
@@ -1395,49 +1415,45 @@ mod tests {
     #[test]
     fn new_builds_file_zero_eagerly_only_when_small() {
         use crate::domain::file_pair::walk_and_pair;
-        use crate::domain::review_state::ReviewState;
         use crate::domain::settings::{BehaviorSettings, Settings};
 
-        let new_state = |(old, new): (usize, usize),
-                         with_second_file: bool,
-                         max_diff_lines: usize| {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let (left, right) = (dir.path().join("left"), dir.path().join("right"));
-            std::fs::create_dir_all(&left).expect("create left");
-            std::fs::create_dir_all(&right).expect("create right");
-            std::fs::write(left.join("a.txt"), "old\n".repeat(old)).expect("write");
-            std::fs::write(right.join("a.txt"), "new\n".repeat(new)).expect("write");
-            if with_second_file {
-                std::fs::write(left.join("b.txt"), "x\n").expect("write");
-                std::fs::write(right.join("b.txt"), "y\n").expect("write");
-            }
-            let pairs = walk_and_pair(
-                &left,
-                &right,
-                false,
-                crate::domain::settings::RenameLimit::Fixed(0),
-            )
-            .expect("walk");
-            let review = ReviewState::new(pairs.iter().map(|p| p.relative_path.clone()).collect());
-            let defaults = Settings::default();
-            let settings = Settings {
-                behavior: BehaviorSettings {
-                    max_diff_lines,
-                    ..defaults.behavior
-                },
-                ..defaults
+        let new_state =
+            |(old, new): (usize, usize), with_second_file: bool, max_diff_lines: usize| {
+                let dir = tempfile::tempdir().expect("tempdir");
+                let (left, right) = (dir.path().join("left"), dir.path().join("right"));
+                std::fs::create_dir_all(&left).expect("create left");
+                std::fs::create_dir_all(&right).expect("create right");
+                std::fs::write(left.join("a.txt"), "old\n".repeat(old)).expect("write");
+                std::fs::write(right.join("a.txt"), "new\n".repeat(new)).expect("write");
+                if with_second_file {
+                    std::fs::write(left.join("b.txt"), "x\n").expect("write");
+                    std::fs::write(right.join("b.txt"), "y\n").expect("write");
+                }
+                let pairs = walk_and_pair(
+                    &left,
+                    &right,
+                    false,
+                    crate::domain::settings::RenameLimit::Fixed(0),
+                )
+                .expect("walk");
+                let defaults = Settings::default();
+                let settings = Settings {
+                    behavior: BehaviorSettings {
+                        max_diff_lines,
+                        ..defaults.behavior
+                    },
+                    ..defaults
+                };
+                AppState::new(
+                    Preload::new(pairs, None, settings),
+                    eframe::egui::Context::default(),
+                    FontVariants {
+                        has_bold: false,
+                        has_italic: false,
+                        has_bold_italic: false,
+                    },
+                )
             };
-            AppState::new(
-                Preload::new(pairs, None, settings),
-                review,
-                eframe::egui::Context::default(),
-                FontVariants {
-                    has_bold: false,
-                    has_italic: false,
-                    has_bold_italic: false,
-                },
-            )
-        };
         let unlimited = 0;
 
         for with_second_file in [true, false] {

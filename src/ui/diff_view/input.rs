@@ -190,9 +190,7 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                 } else if kb.mark_reviewed_next.matches_strict(*key, *modifiers) {
                     state.mark_reviewed_and_next();
                 } else if kb.mark_reviewed.matches_strict(*key, *modifiers) {
-                    let path = state.selected_pair().relative_path.clone();
-                    state.review_state.toggle(&path);
-                    state.refresh_review_counts();
+                    state.toggle_reviewed(state.selected_file());
                 } else if kb.next_file.matches_strict(*key, *modifiers) {
                     state.select_next_file();
                 } else if kb.prev_file.matches_strict(*key, *modifiers) {

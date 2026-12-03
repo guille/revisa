@@ -1,6 +1,5 @@
 use crate::app::AppState;
 use crate::domain::file_pair::walk_and_pair;
-use crate::domain::review_state::ReviewState;
 use crate::domain::settings::{RenameLimit, Settings};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -25,8 +24,7 @@ fn fixture() -> (tempfile::TempDir, AppState) {
 
 fn load(left: &std::path::Path, right: &std::path::Path) -> AppState {
     let pairs = walk_and_pair(left, right, false, RenameLimit::Fixed(0)).expect("walk");
-    let review = ReviewState::new(pairs.iter().map(|p| p.relative_path.clone()).collect());
-    let mut state = AppState::new_for_test(pairs, review);
+    let mut state = AppState::new_for_test(pairs);
     // egui's embedded fonts have no Nerd Font glyphs.
     state.settings.behavior.use_nerdfont_icons = false;
     state
@@ -115,13 +113,8 @@ fn ticking_a_checkbox_reviews_without_selecting() {
         .expect("lib.rs checkbox")
         .click();
     harness.run();
-    let state = harness.state();
-    assert!(
-        state
-            .review_state
-            .is_reviewed(&state.file_pairs[lib].relative_path)
-    );
-    assert_eq!(state.selected_file(), selected);
+    assert!(harness.state().is_reviewed(lib));
+    assert_eq!(harness.state().selected_file(), selected);
 }
 
 #[test]

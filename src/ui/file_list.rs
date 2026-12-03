@@ -149,11 +149,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     );
     match action {
         Some(RowAction::Select(idx)) => state.select_file(idx),
-        Some(RowAction::ToggleReviewed(idx)) => {
-            let path = state.file_pairs[idx].relative_path.clone();
-            state.review_state.toggle(&path);
-            state.refresh_review_counts();
-        }
+        Some(RowAction::ToggleReviewed(idx)) => state.toggle_reviewed(idx),
         Some(RowAction::ToggleDir(path)) => state.toggle_dir(&path),
         Some(RowAction::ExcludeDir(dir)) => {
             state.exclude_dir(&dir);
@@ -394,7 +390,7 @@ fn render_file_row_inner(
     } = style;
     let is_selected = file_idx == state.selected_file();
     let pair = &state.file_pairs[file_idx];
-    let reviewed = state.review_state.is_reviewed(&pair.relative_path);
+    let reviewed = state.is_reviewed(file_idx);
     let stat = state.diff_stats.get(file_idx).copied().flatten();
 
     // Accent gutter: always reserve space, only paint for selected.

@@ -245,13 +245,6 @@ fn run_diff(left: PathBuf, right: PathBuf, config: Option<PathBuf>, filter_uncha
         std::process::exit(0);
     }
 
-    let review_state = domain::review_state::ReviewState::new(
-        file_pairs
-            .iter()
-            .map(|fp| fp.relative_path.clone())
-            .collect(),
-    );
-
     // Both overlap window creation; joined once the window exists.
     let fonts = {
         let face = settings.font.face.clone();
@@ -285,8 +278,7 @@ fn run_diff(left: PathBuf, right: PathBuf, config: Option<PathBuf>, filter_uncha
             let preload = preload
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            let state =
-                app::AppState::new(preload, review_state, cc.egui_ctx.clone(), font_variants);
+            let state = app::AppState::new(preload, cc.egui_ctx.clone(), font_variants);
             let auto_diff_mode_pending = state.settings.behavior.default_diff_mode
                 == domain::settings::DiffModePreference::Auto;
             Ok(Box::new(RevisaApp {

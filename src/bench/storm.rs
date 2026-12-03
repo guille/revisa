@@ -8,7 +8,6 @@
 
 use crate::app::{AppState, FontVariants, Preload};
 use crate::domain::file_pair;
-use crate::domain::review_state::ReviewState;
 use crate::domain::settings::{RenameLimit, Settings};
 use std::time::{Duration, Instant};
 
@@ -39,7 +38,6 @@ pub fn run(opts: &Options) {
             std::process::exit(1);
         });
 
-    let review_state = ReviewState::new(pairs.iter().map(|p| p.relative_path.clone()).collect());
     let ctx = eframe::egui::Context::default();
     let total_files = pairs.len();
 
@@ -48,7 +46,6 @@ pub fn run(opts: &Options) {
     let start = Instant::now();
     let mut state = AppState::new(
         Preload::new(pairs, None, settings),
-        review_state,
         ctx.clone(),
         FontVariants {
             has_bold: false,
