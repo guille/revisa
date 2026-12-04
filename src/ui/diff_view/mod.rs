@@ -53,8 +53,6 @@ pub struct DiffViewCtx {
     pub(super) gutter_bg: egui::Color32,
     pub(super) fg_gutter_added: egui::Color32,
     pub(super) fg_gutter_removed: egui::Color32,
-    /// Height of the unified header bar.
-    pub(super) panel_header_height: f32,
     /// Horizontal scroll step in pixels.
     pub(super) h_scroll_step: f32,
     /// Vertical offset to center text within a row.
@@ -95,8 +93,6 @@ impl DiffViewCtx {
             gutter_bg: s.colors.bg_app.to_egui(),
             fg_gutter_added: s.colors.fg_gutter_added.to_egui(),
             fg_gutter_removed: s.colors.fg_gutter_removed.to_egui(),
-            // Header height: inner content (line_height) + inner_margin (4+4) + stroke (1).
-            panel_header_height: s.behavior.line_height + 9.0,
             // Horizontal scroll: ~5 characters per step.
             h_scroll_step: s.font.size * 0.6 * 5.0,
             text_y_offset: (s.behavior.line_height - s.font.size) / 2.0,
@@ -213,14 +209,13 @@ fn show_inner(
             // accurately reflects space after sidebar and status bar panels.
             let diff_rect = ui.available_rect_before_wrap();
             state.diff_rect = Some(diff_rect);
-            state.diff_content_rect = Some(
-                diff_rect.with_min_y(diff_rect.min.y + state.diff_view_ctx.panel_header_height),
-            );
 
             // Header first: its actions (e.g. the mode toggle) apply before the
             // rest of the frame reads the mode. Always shown, even for placeholders.
             let full_width = ui.available_size().x;
             open_picker = render_header_and_dispatch(ui, state, selected, &vctx, picker_open);
+            // Rows are drawn from here, so take it from the layout.
+            state.diff_content_rect = Some(ui.available_rect_before_wrap());
             let diff_mode = state.diff_mode;
             let total_rows = state.diff_cache[&selected]
                 .fold_state

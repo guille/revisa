@@ -44,7 +44,6 @@ pub(super) fn render_unified_header(
         search_clicked: false,
     };
     let nf = vctx.nf;
-    let header_height = vctx.line_height + 8.0; // inner margin top+bottom (4+4)
 
     let muted_icon = egui::Color32::from_rgb(0x6B, 0x6B, 0x6B);
     let hover_icon = egui::Color32::from_gray(0xCC);
@@ -56,7 +55,7 @@ pub(super) fn render_unified_header(
         .show(ui, |ui| {
             let rect = ui
                 .allocate_exact_size(
-                    egui::vec2(ui.available_width(), header_height - 8.0),
+                    egui::vec2(ui.available_width(), vctx.line_height),
                     egui::Sense::hover(),
                 )
                 .0;
