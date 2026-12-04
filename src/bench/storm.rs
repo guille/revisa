@@ -112,9 +112,8 @@ pub fn run(opts: &Options) {
             last_applies = state.search_applies;
             last_change = Instant::now();
         }
-        // `is_searching()` is not a reliable quiescence signal in the unserialised
-        // build: the first result to land clears it while others are still running.
-        // Wait out a stretch with no applies instead, so the final count is real.
+        // `is_searching()` clears when the first result lands, though other dispatched
+        // searches may still be running. Wait out a stretch with no applies instead.
         if load_done_at.is_some() && last_change.elapsed() > QUIESCE {
             break;
         }

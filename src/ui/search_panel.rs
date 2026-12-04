@@ -4,25 +4,18 @@ use eframe::egui;
 
 use super::common::{RowGrid, UI_FONT_RATIO, icon_chevron_down, icon_chevron_right, ns_label};
 
-/// Color for the match count label.
 const MATCH_COUNT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x8B, 0x94, 0x9E);
-/// Color for line numbers in search results.
 const LINE_NUM_COLOR: egui::Color32 = egui::Color32::from_rgb(0x68, 0x68, 0x68);
-/// Color for matched text in previews.
 const MATCH_TEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(0xFF, 0xD7, 0x00);
-/// Background color for the selected result row.
 const SELECTED_BG: egui::Color32 = egui::Color32::from_rgb(0x26, 0x4F, 0x78);
-/// Maximum characters to show in a preview line.
 const MAX_PREVIEW_CHARS: usize = 120;
 
-/// Render the search sidebar panel.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
     let sidebar_font_size = (state.settings.font.size * UI_FONT_RATIO).round();
     let row_height = sidebar_font_size + 7.0;
 
     ui.add_space(8.0);
 
-    // Search input + match count.
     let mut query_changed = false;
     ui.horizontal(|ui| {
         ui.add_space(4.0);
@@ -33,14 +26,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
                 .font(egui::FontId::monospace(sidebar_font_size)),
         );
 
-        // Auto-focus when search panel is first opened.
         if state.search.needs_focus {
             response.request_focus();
             state.search.needs_focus = false;
         }
 
-        // Escape closes search. Re-request focus if Enter surrendered it,
-        // but not if the picker just opened (it should steal focus).
+        // While the picker is open it owns focus and Escape.
         if (response.has_focus() || response.lost_focus()) && !picker_open {
             let escape_pressed = ui.input(|i| {
                 i.events.iter().any(|e| {
@@ -71,7 +62,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, picker_open: bool) {
             query_changed = true;
         }
 
-        // Match count.
         let current = state.search.current_index().map_or(0, |i| i + 1);
         let total = state.search.total_matches();
         ns_label(
@@ -201,7 +191,6 @@ fn header_row(
         egui::Color32::from_rgb(0xCC, 0xCC, 0xCC)
     };
 
-    // Collapse/expand arrow.
     let arrow = if collapsed {
         icon_chevron_right(style.nerd_font)
     } else {
@@ -221,7 +210,6 @@ fn header_row(
         MATCH_COUNT_COLOR,
     );
 
-    // File name.
     let name_galley = painter.layout_no_wrap(
         state.file_pairs[file]
             .relative_path
@@ -239,7 +227,6 @@ fn header_row(
         file_color,
     );
 
-    // Match count (right-aligned).
     let count_galley = painter.layout_no_wrap(
         group.len().to_string(),
         egui::FontId::monospace(style.font_size - 1.0),
@@ -283,7 +270,6 @@ fn match_row(
     }
 
     if let Some(row) = line {
-        // Line number.
         let num_galley = painter.layout_no_wrap(
             format!("{:>5}", row.line_num),
             egui::FontId::monospace(style.font_size - 1.0),
@@ -298,7 +284,6 @@ fn match_row(
             LINE_NUM_COLOR,
         );
 
-        // Line content with match highlighted.
         let trimmed_start = row.text.len() - row.text.trim_start().len();
         let display_byte_end =
             trimmed_start + byte_offset_of_nth_char(&row.text[trimmed_start..], MAX_PREVIEW_CHARS);
@@ -354,7 +339,6 @@ pub fn navigate_to_match(state: &mut AppState, m: MatchLocation) {
     state.reveal(idx, RevealTarget::DataRow(m.data_row));
 }
 
-/// Get the byte offset of the nth char in a string.
 fn byte_offset_of_nth_char(s: &str, n: usize) -> usize {
     s.char_indices()
         .nth(n)

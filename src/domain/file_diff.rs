@@ -10,26 +10,21 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Default number of context lines around each hunk.
+/// Context lines around each hunk.
 const HUNK_CONTEXT: usize = 3;
 
-/// Compact line-indexed view over owned content. Stores the full text once
-/// and a vector of byte offsets marking line starts, avoiding per-line heap
-/// allocations entirely. Two allocations total: one for the content `String`,
-/// one for the offsets `Vec<u32>`.
+/// Line-indexed view over owned content: the text once plus line-start
+/// offsets, so no per-line allocations.
 #[derive(Clone)]
 pub struct LineIndex {
-    /// The full file content.
     content: String,
     /// Byte offsets of each line start. `offsets[i]` is the start of line `i`.
     /// An implicit sentinel at `content.len()` marks the end of the last line.
     offsets: Vec<u32>,
-    /// Whether the content ends with a newline (cached to avoid per-access check).
     trailing_newline: bool,
 }
 
 impl LineIndex {
-    /// Build a `LineIndex` from owned content.
     pub fn new(content: String) -> Self {
         let mut offsets = Vec::new();
         let mut pos = 0usize;
@@ -42,7 +37,6 @@ impl LineIndex {
         if trailing_newline && offsets.len() > 1 {
             offsets.pop();
         }
-        // Empty content → no lines.
         if content.is_empty() {
             offsets.clear();
         }
@@ -53,7 +47,6 @@ impl LineIndex {
         }
     }
 
-    /// Build an empty `LineIndex` (no content, no lines).
     pub fn empty() -> Self {
         Self {
             content: String::new(),
@@ -62,19 +55,16 @@ impl LineIndex {
         }
     }
 
-    /// The full content this index was built over.
     #[inline]
     pub fn content(&self) -> &str {
         &self.content
     }
 
-    /// Number of lines.
     #[inline]
     pub fn len(&self) -> usize {
         self.offsets.len()
     }
 
-    /// Whether there are no lines.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.offsets.is_empty()
@@ -139,21 +129,18 @@ pub struct FileDiffData {
     pub styles: Vec<SpanStyle>,
     /// If set, the file shows this notice instead of a diff.
     pub placeholder: Option<Placeholder>,
-    /// Fold state for collapsing unchanged regions.
     pub fold_state: FoldState,
 }
 
 impl FileDiffData {
-    /// Find the data-row index for a given 1-based line number on the new (right) side.
-    /// Falls back to old (left) side if the file has no new lines (e.g., deleted file).
-    /// Returns None if the line number is out of range.
+    /// Data row of 1-based new-side `line`, or old-side when the new side is
+    /// empty (a deleted file).
     pub fn line_to_data_row(&self, line: usize) -> Option<usize> {
         if line == 0 {
             return None;
         }
-        let line_idx = line - 1; // Convert to 0-based
+        let line_idx = line - 1;
 
-        // Prefer new-side (right_line).
         if !self.new_lines.is_empty() {
             return self.aligned_rows.iter().position(|row| match row {
                 AlignedRow::Both { right_line, .. } | AlignedRow::RightOnly { right_line } => {
@@ -162,7 +149,6 @@ impl FileDiffData {
                 AlignedRow::LeftOnly { .. } => false,
             });
         }
-        // Fallback to old-side (left_line) for deleted files.
         self.aligned_rows.iter().position(|row| match row {
             AlignedRow::Both { left_line, .. } | AlignedRow::LeftOnly { left_line } => {
                 *left_line == line_idx
@@ -207,14 +193,14 @@ impl FileDiffData {
     }
 }
 
-/// Read a file as a string, returning `None` if the file is binary (contains null bytes).
+/// Read a file as a string. `None` if binary: a null byte in the first 8 KiB
+/// (git's heuristic) or invalid UTF-8. A read error reads as empty.
 fn read_text_file(path: &Path) -> Option<String> {
     match fs::read(path) {
         Ok(bytes) => {
-            // Check the first 8 KiB for null bytes (same heuristic as git).
             let check_len = bytes.len().min(8192);
             if bytes[..check_len].contains(&0) {
-                return None; // binary
+                return None;
             }
             String::from_utf8(bytes).ok()
         }
@@ -249,7 +235,6 @@ pub fn read_and_diff(pair: &FilePair, max_lines: usize) -> PairDiff {
     let old_result = pair.left_path.as_ref().map(|p| read_text_file(p));
     let new_result = pair.right_path.as_ref().map(|p| read_text_file(p));
 
-    // If either side is binary, flag the whole pair as binary.
     let binary = matches!(old_result, Some(None)) || matches!(new_result, Some(None));
 
     let old_lines = LineIndex::new(old_result.flatten().unwrap_or_default());
@@ -361,7 +346,6 @@ pub fn compose_diff_data(
 
     let default_fg = highlighter.default_fg();
 
-    // Pre-compute styled spans for all aligned rows.
     let mut interner = StyleInterner::default();
     let mut left_styled = StyledRows::with_row_capacity(aligned_rows.len());
     let mut right_styled = StyledRows::with_row_capacity(aligned_rows.len());
@@ -375,10 +359,8 @@ pub fn compose_diff_data(
             } => {
                 let old_text = old_lines.line(*left_line);
                 let new_text = new_lines.line(*right_line);
-                // Word-level spans for a changed pair; both sides below use them.
                 let inline = modified.then(|| diff_inline(old_text, new_text));
 
-                // Left side.
                 let old_syntax = old_highlight
                     .lines
                     .get(*left_line)
@@ -400,7 +382,6 @@ pub fn compose_diff_data(
                 }
                 left_styled.push_row(&styled_l, &mut interner);
 
-                // Right side.
                 let new_syntax = new_highlight
                     .lines
                     .get(*right_line)
@@ -687,19 +668,13 @@ mod tests {
 
     #[test]
     fn line_index_matches_str_lines() {
-        // Everything that styles a line measures it with `str::lines`, while
-        // rendering and search read it back through `LineIndex`. The two must
-        // agree byte for byte or spans stop lining up with the text they cover.
         let cases = [
             "first\nsecond\nthird\nfourth",
             "first\nsecond\nthird\n",
             // CRLF: the \r belongs to the terminator, not the line.
             "first\r\nsecond\r\n",
             "first\r\nsecond\r\nthird",
-            // A \r that ends the content with no newline after it is content,
-            // and `str::lines` keeps it. Shortening it here would leave the
-            // final span reaching past the end of the line and panic the
-            // layout builder.
+            // A trailing \r with no newline after it is content.
             "first\r\nsecond\r",
             "solo\r",
             // Blank CRLF lines, and mixed endings in one file.

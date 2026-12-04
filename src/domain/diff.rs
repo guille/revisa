@@ -1,33 +1,29 @@
 use similar::{ChangeTag, TextDiff};
 use std::ops::Range;
 
-/// Result of diffing two files at the line level.
 #[derive(Debug, Default)]
 pub struct LineDiff {
-    /// The operations describing how the old text maps to the new text.
     pub ops: Vec<DiffOp>,
 }
 
-/// A single diff operation on a range of lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffOp {
-    /// Lines `old_range` and `new_range` are equal.
     Equal {
         old_range: Range<usize>,
         new_range: Range<usize>,
     },
-    /// Lines `old_range` were deleted (no corresponding new lines).
-    Delete { old_range: Range<usize> },
-    /// Lines `new_range` were inserted (no corresponding old lines).
-    Insert { new_range: Range<usize> },
-    /// Lines `old_range` were replaced by `new_range`.
+    Delete {
+        old_range: Range<usize>,
+    },
+    Insert {
+        new_range: Range<usize>,
+    },
     Replace {
         old_range: Range<usize>,
         new_range: Range<usize>,
     },
 }
 
-/// Compute a line-level diff between two texts.
 pub fn diff_lines(old: &str, new: &str) -> LineDiff {
     let text_diff = TextDiff::configure()
         .algorithm(similar::Algorithm::Histogram)
@@ -121,16 +117,12 @@ impl Alignment {
     }
 }
 
-/// Summary statistics for a file diff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiffStat {
-    /// Number of lines added.
     pub added: usize,
-    /// Number of lines deleted.
     pub deleted: usize,
 }
 
-/// Compute line-level diff statistics from diff operations.
 pub fn diff_stat(ops: &[DiffOp]) -> DiffStat {
     let mut added = 0usize;
     let mut deleted = 0usize;
@@ -151,19 +143,14 @@ pub fn diff_stat(ops: &[DiffOp]) -> DiffStat {
     DiffStat { added, deleted }
 }
 
-/// Minimum ratio of matching tokens to total tokens for inline refinement.
-/// Below this threshold, the lines are too different for word-level highlighting
-/// to be useful, so we skip it and treat the entire line as changed.
+/// Below this ratio of matching tokens, lines are too different for a
+/// word-level diff to help: the whole line shows as changed.
 const INLINE_MIN_RATIO: f32 = 0.4;
 
-/// Lines longer than this get no inline diff (whole line treated as changed).
 const INLINE_MAX_LINE_BYTES: usize = 1_000;
 
-/// Compute a word-level diff between an old line and a new line.
-/// Returns the byte ranges deleted from the old line and inserted into the new one.
-///
-/// If the lines are too dissimilar (below `INLINE_MIN_RATIO`), returns no
-/// ranges so the caller can fall back to whole-line highlighting.
+/// Word-level diff of two lines: the byte ranges deleted from `old_line` and
+/// inserted into `new_line`.
 pub fn diff_inline(old_line: &str, new_line: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
     // Skip very long lines (minified content): tokenize + diff cost grows
     // with line length, and word-level highlights aren't readable there.
@@ -177,7 +164,6 @@ pub fn diff_inline(old_line: &str, new_line: &str) -> (Vec<Range<usize>>, Vec<Ra
         .algorithm(similar::Algorithm::Histogram)
         .diff_slices(&old_tokens, &new_tokens);
 
-    // Check similarity ratio — if too low, inline highlights would be noisy.
     if diff.ratio() < INLINE_MIN_RATIO {
         return (Vec::new(), Vec::new());
     }
@@ -238,7 +224,6 @@ fn tokenize(s: &str) -> Vec<&str> {
             }
             tokens.push(&s[start..end]);
         } else {
-            // Single punctuation / symbol character (including multi-byte Unicode).
             chars.next();
             tokens.push(&s[start..start + ch.len_utf8()]);
         }
@@ -429,13 +414,11 @@ mod tests {
 
     #[test]
     fn test_inline_diff_completely_different() {
-        // Lines with no similarity get no inline ranges (min_ratio guard).
         assert_eq!(changed("aaa", "zzz"), [NONE, NONE]);
     }
 
     #[test]
     fn test_inline_diff_skips_very_long_lines() {
-        // Minified-style lines skip inline diffing (length guard).
         let old = "x=1;".repeat(300);
         let new = format!("{old}y=2;");
         assert_eq!(changed(&old, &new), [NONE, NONE]);

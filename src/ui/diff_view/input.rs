@@ -10,8 +10,7 @@ const LINE_SCROLL_SPEED: f32 = 50.0;
 const MOMENTUM_FRICTION: f32 = 5.0;
 /// Minimum velocity threshold for momentum scrolling (pixels/second).
 const MOMENTUM_MIN_VY: f32 = 10.0;
-/// Drain fraction of `pending_wheel_y` per frame for smooth mouse wheel scrolling.
-/// Each frame applies 30% of the remaining delta (exponential approach to target).
+/// Fraction of `pending_wheel_y` applied per frame (exponential approach to target).
 const WHEEL_DRAIN_RATE: f32 = 0.3;
 /// Below this threshold, apply the remainder in one go to avoid infinite tiny steps.
 const WHEEL_DRAIN_MIN: f32 = 0.5;
@@ -34,10 +33,9 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                 .is_some_and(|pos| rect.contains(pos))
         });
 
-        // Process scroll events directly from MouseWheel events for proper
-        // trackpad vs mouse wheel handling.
-        // - Point unit = trackpad: apply delta directly, track velocity for momentum
-        // - Line/Page unit = mouse wheel: apply directly, no momentum
+        // Read MouseWheel events directly to tell trackpad from mouse wheel:
+        // - Point unit = trackpad: apply at once for zero latency, track velocity for momentum
+        // - Line/Page unit = mouse wheel: accumulate for smooth draining, no momentum
         let screen_h = input.content_rect().height();
 
         if pointer_over_diff {
@@ -61,9 +59,7 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                         (scaled.y, scaled.x)
                     };
 
-                    // Apply scroll or accumulate for smoothing.
                     if unit == &egui::MouseWheelUnit::Point {
-                        // Trackpad: apply directly for zero-latency response.
                         if dy != 0.0 {
                             state.scroll.y -= dy * SCROLL_SPEED;
                         }
@@ -72,14 +68,11 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                                 (state.scroll.x - dx * SCROLL_SPEED).clamp(0.0, state.scroll.max_x);
                         }
 
-                        // Velocity tracking for momentum, using phase for clean lifecycle.
                         match phase {
-                            egui::TouchPhase::Start => {
-                                // New gesture: reset velocity.
+                            egui::TouchPhase::Start | egui::TouchPhase::Cancel => {
                                 state.scroll.vy = 0.0;
                             }
                             egui::TouchPhase::Move => {
-                                // Mid-gesture: track velocity via EMA.
                                 if dy != 0.0 {
                                     let dt = input.stable_dt.max(0.001);
                                     let inst_vy = -dy * SCROLL_SPEED / dt;
@@ -90,15 +83,10 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                                 }
                             }
                             egui::TouchPhase::End => {
-                                // Finger lifted: momentum will take over in apply_momentum().
-                                // scroll_vy already has the accumulated velocity.
-                            }
-                            egui::TouchPhase::Cancel => {
-                                state.scroll.vy = 0.0;
+                                // apply_momentum() takes over with the accumulated velocity.
                             }
                         }
                     } else {
-                        // Mouse wheel: accumulate for smooth draining.
                         if dy != 0.0 {
                             state.scroll.pending_wheel_y += dy * SCROLL_SPEED;
                         }
@@ -110,9 +98,8 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                     }
                 }
             }
-        } // end pointer_over_diff
+        }
 
-        // Keyboard navigation.
         let vp_rows = state.viewport_rows().unwrap_or(30);
         for event in &input.events {
             if let egui::Event::Key {
@@ -122,8 +109,7 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                 ..
             } = event
             {
-                // Ctrl+F: toggle search sidebar.
-                if kb.find.matches_strict(*key, *modifiers) {
+                if kb.find.matches(*key, *modifiers) {
                     state.toggle_search();
                     continue;
                 }
@@ -132,32 +118,29 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                 // match navigation. Allow modifier-key bindings that don't
                 // conflict with typing; suppress single-key bindings.
                 if state.search.open {
-                    if kb.next_file.matches_strict(*key, *modifiers) {
+                    if kb.next_file.matches(*key, *modifiers) {
                         if let Some(m) = state.search.next_match() {
                             crate::ui::search_panel::navigate_to_match(state, m);
                         }
                         continue;
-                    } else if kb.prev_file.matches_strict(*key, *modifiers)
+                    } else if kb.prev_file.matches(*key, *modifiers)
                         && let Some(m) = state.search.prev_match()
                     {
                         crate::ui::search_panel::navigate_to_match(state, m);
                         continue;
                     }
 
-                    // Allow modifier-key bindings through.
-                    if kb.toggle_diff_mode.matches_strict(*key, *modifiers)
-                        || kb.open_in_editor.matches_strict(*key, *modifiers)
-                        || kb.copy_path.matches_strict(*key, *modifiers)
+                    if kb.toggle_diff_mode.matches(*key, *modifiers)
+                        || kb.open_in_editor.matches(*key, *modifiers)
+                        || kb.copy_path.matches(*key, *modifiers)
                     {
                         // Fall through to the normal keybind handling below.
                     } else {
-                        // Suppress all other keybinds (single-key bindings
-                        // would conflict with typing in the search input).
                         continue;
                     }
                 }
 
-                if kb.next_hunk.matches_strict(*key, *modifiers) {
+                if kb.next_hunk.matches(*key, *modifiers) {
                     if let Some(diff_data) = state.diff_cache.get(&state.selected_file()) {
                         let current_data_row = diff_data
                             .fold_state
@@ -171,7 +154,7 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                             state.scroll_to_row(view_row);
                         }
                     }
-                } else if kb.prev_hunk.matches_strict(*key, *modifiers) {
+                } else if kb.prev_hunk.matches(*key, *modifiers) {
                     if let Some(diff_data) = state.diff_cache.get(&state.selected_file()) {
                         let current_data_row = diff_data
                             .fold_state
@@ -185,27 +168,27 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
                             state.scroll_to_row(view_row);
                         }
                     }
-                } else if kb.toggle_diff_mode.matches_strict(*key, *modifiers) {
+                } else if kb.toggle_diff_mode.matches(*key, *modifiers) {
                     state.toggle_diff_mode();
-                } else if kb.mark_reviewed_next.matches_strict(*key, *modifiers) {
+                } else if kb.mark_reviewed_next.matches(*key, *modifiers) {
                     state.mark_reviewed_and_next();
-                } else if kb.mark_reviewed.matches_strict(*key, *modifiers) {
+                } else if kb.mark_reviewed.matches(*key, *modifiers) {
                     state.toggle_reviewed(state.selected_file());
-                } else if kb.next_file.matches_strict(*key, *modifiers) {
+                } else if kb.next_file.matches(*key, *modifiers) {
                     state.select_next_file();
-                } else if kb.prev_file.matches_strict(*key, *modifiers) {
+                } else if kb.prev_file.matches(*key, *modifiers) {
                     state.select_prev_file();
-                } else if kb.fold_all.matches_strict(*key, *modifiers) {
+                } else if kb.fold_all.matches(*key, *modifiers) {
                     if let Some(diff_data) = state.diff_cache.get_mut(&state.selected_file()) {
                         diff_data.fold_state.fold_all();
                     }
-                } else if kb.unfold_all.matches_strict(*key, *modifiers) {
+                } else if kb.unfold_all.matches(*key, *modifiers) {
                     if let Some(diff_data) = state.diff_cache.get_mut(&state.selected_file()) {
                         diff_data.fold_state.unfold_all();
                     }
-                } else if kb.open_in_editor.matches_strict(*key, *modifiers) {
+                } else if kb.open_in_editor.matches(*key, *modifiers) {
                     state.open_in_editor();
-                } else if kb.copy_path.matches_strict(*key, *modifiers) {
+                } else if kb.copy_path.matches(*key, *modifiers) {
                     let path = state.file_pairs[state.selected_file()]
                         .relative_path
                         .to_string_lossy()
@@ -255,8 +238,6 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
         state.copied_at = Some(std::time::Instant::now());
     }
 
-    // Fold separator click detection.
-    // Check if the user clicked on a fold separator row and expand accordingly.
     let fold_action = ctx.input(|input| {
         if !input.pointer.any_click() {
             return None;
@@ -306,7 +287,6 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
             }
         }
 
-        // Restore scroll position.
         if let Some(new_view) = anchor_data.and_then(|data_idx| {
             state
                 .diff_cache
@@ -317,7 +297,6 @@ pub(super) fn handle_input(ctx: &egui::Context, state: &mut AppState, total_rows
         }
     }
 
-    // Clamp scroll.
     let vp_rows = state.viewport_rows().unwrap_or(30);
     state.clamp_scroll_y(total_rows, vp_rows);
 }
@@ -355,7 +334,6 @@ pub(super) fn apply_momentum(ctx: &egui::Context, state: &mut AppState, total_ro
 
     let dt = ctx.input(|i| i.predicted_dt);
     state.scroll.y += state.scroll.vy * dt;
-    // Exponential decay.
     state.scroll.vy *= (-MOMENTUM_FRICTION * dt).exp();
 
     let vp_rows = state.viewport_rows().unwrap_or(30);

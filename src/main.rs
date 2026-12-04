@@ -5,6 +5,7 @@ mod domain;
 mod highlight;
 mod timeline;
 mod ui;
+mod xdg;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -226,7 +227,6 @@ fn run_build_bundled(syntaxes_dir: Option<PathBuf>) {
 
 #[allow(clippy::needless_pass_by_value)]
 fn run_diff(left: PathBuf, right: PathBuf, config: Option<PathBuf>, filter_unchanged: bool) {
-    // Load settings from config file.
     let settings = match &config {
         Some(path) => domain::settings::Settings::load_from(path),
         None => domain::settings::Settings::load_default(),
@@ -446,7 +446,6 @@ fn same_family(a: &str, b: &str) -> bool {
     normalize(a) == normalize(b)
 }
 
-/// Configure the app's visual theme.
 fn configure_visuals(ctx: &eframe::egui::Context, settings: &domain::settings::Settings) {
     use eframe::egui::{Color32, Visuals};
 
@@ -462,42 +461,31 @@ fn configure_visuals(ctx: &eframe::egui::Context, settings: &domain::settings::S
 }
 
 /// Minimum consecutive frames with stable `pixels_per_point` before rendering.
-/// Avoids the layout shift caused by winit's Wayland backend reporting ppi=1.0
-/// before the compositor provides the actual scale factor.
 const PPI_STABLE_THRESHOLD: u8 = 2;
 
 struct RevisaApp {
     state: app::AppState,
     picker: ui::quick_picker::QuickPicker,
     /// Consecutive frames where `pixels_per_point` has been stable.
-    /// Rendering is deferred until this reaches a threshold, avoiding the
-    /// layout shift caused by winit's Wayland backend reporting an incorrect
-    /// initial scale factor.
     ppi_stable_frames: u8,
     /// Last observed native pixels-per-point (used to detect DPI changes).
     last_ppi: f32,
     /// Salt for the sidebar's id; bumped on DPI changes so egui drops its
     /// persisted width, which was computed in the old scale's points.
     sidebar_generation: u32,
-    /// One-shot: `default_diff_mode = "auto"` awaits resolution on the first
-    /// rendered frame (once window geometry is trustworthy).
+    /// `default_diff_mode = "auto"` is not resolved yet.
     auto_diff_mode_pending: bool,
-    /// Default sidebar width percentage (used when sidebar_width is set to 0).
+    /// Sidebar width percentage for `sidebar_width = 0`, which starts it hidden.
     default_sidebar_pct: f32,
 }
 
 impl eframe::App for RevisaApp {
-    /// Track display scale factor stabilization and invalidate panel state on changes.
+    /// Tracks whether `pixels_per_point` has settled.
     ///
-    /// On Wayland, winit initializes `scale_factor` to 1.0 and updates it
-    /// asynchronously once the compositor maps the window to a surface.  This
-    /// means the first 1-2 frames may report an incorrect ppi, causing panels
-    /// to render at the wrong viewport size and produce a visible layout shift.
-    ///
-    /// We track consecutive frames with a stable ppi value.  The `ui()` method
-    /// skips rendering (painting only `bg_app`) until ppi has been stable for
-    /// `PPI_STABLE_THRESHOLD` frames.  On ppi changes we also give the sidebar
-    /// a fresh id so it re-layouts from its default size at the correct scale.
+    /// On Wayland, winit reports a scale factor of 1.0 until the compositor maps
+    /// the window, so the first frames would render at the wrong size and visibly
+    /// shift. `ui()` shows only a spinner until ppi has been stable for
+    /// `PPI_STABLE_THRESHOLD` frames.
     fn raw_input_hook(
         &mut self,
         _ctx: &eframe::egui::Context,
@@ -531,9 +519,6 @@ impl eframe::App for RevisaApp {
         let ctx = root_ui.ctx().clone();
         timeline::mark_once("frame1");
 
-        // On Wayland with HiDPI, winit reports ppi=1.0 for the first 1-2 frames
-        // before the compositor provides the actual value.  Rendering during this
-        // period produces a visible layout shift when the viewport resizes.
         if self.ppi_stable_frames < PPI_STABLE_THRESHOLD {
             ctx.request_repaint();
             let bg = self.state.settings.colors.bg_app.to_egui();
@@ -549,7 +534,6 @@ impl eframe::App for RevisaApp {
         }
         timeline::mark_once("content1");
 
-        // Derive UI font sizes from the main font size.
         let status_bar_font_size =
             (self.state.settings.font.size * ui::common::UI_FONT_RATIO).round();
         let status_bar_height = status_bar_font_size + 13.0;
@@ -557,7 +541,6 @@ impl eframe::App for RevisaApp {
         let sidebar_pct = if self.state.settings.behavior.sidebar_width > 0.0 {
             self.state.settings.behavior.sidebar_width
         } else {
-            // When configured to start hidden, use the default width when toggled on.
             self.default_sidebar_pct
         };
         let sidebar_default = ctx.content_rect().width() * sidebar_pct / 100.0;
@@ -576,7 +559,6 @@ impl eframe::App for RevisaApp {
                 ui::diff_view::resolve_auto_mode(&ctx, self.state.settings.font.size, diff_width);
         }
 
-        // Drain background diff computation results.
         self.state.poll_background();
         if self.state.all_loaded() {
             timeline::mark_once("all_loaded");
@@ -632,7 +614,6 @@ impl eframe::App for RevisaApp {
             }
         }
 
-        // Skip interactive actions when help or picker is active.
         if !self.state.help_open {
             if toggle_picker {
                 if self.picker.is_open() {
@@ -671,7 +652,6 @@ impl eframe::App for RevisaApp {
                 });
         }
 
-        // Status bar at bottom.
         let status_bar_bg = self.state.settings.colors.bg_header.to_egui();
         let border_color = self.state.settings.colors.fg_gutter_separator.to_egui();
 
@@ -699,7 +679,6 @@ impl eframe::App for RevisaApp {
             self.picker.open(&self.state);
         }
 
-        // Review-complete modal overlay.
         if ui::review_complete::show(&ctx, &mut self.state) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }

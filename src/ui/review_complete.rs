@@ -1,7 +1,6 @@
 use crate::app::AppState;
 use eframe::egui;
 
-/// Show the review-complete modal overlay.
 /// Returns `true` if the user chose to close the application.
 pub fn show(ctx: &egui::Context, state: &mut AppState) -> bool {
     if !state.review_complete.show {
@@ -39,7 +38,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) -> bool {
                 let half = (ui.available_width() - gap) / 2.0;
                 let btn_height = 28.0;
                 let btn_size = egui::vec2(half, btn_height);
-                // Primary action.
                 let go_back = ui.add_sized(
                     btn_size,
                     egui::Button::new(egui::RichText::new("Go back").size(14.0)),
@@ -50,7 +48,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) -> bool {
                 if go_back.clicked() {
                     ui.close();
                 }
-                // Secondary action.
                 let close = ui.add_sized(
                     btn_size,
                     egui::Button::new(egui::RichText::new("Close revisa").size(14.0)),
@@ -73,7 +70,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) -> bool {
 }
 
 /// Cycle focus between the two buttons with the left/right arrows, and swallow
-/// up/down so they leave focus alone. Tab is left to  egui.
+/// up/down so they leave focus alone. Tab is left to egui.
 fn move_focus_with_arrows(ui: &egui::Ui, go_back: &egui::Response, close: &egui::Response) {
     let no_mods = egui::Modifiers::NONE;
     let (left, right, up, down) = ui.input_mut(|i| {

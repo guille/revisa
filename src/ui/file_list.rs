@@ -16,15 +16,11 @@ const INDENT_PX: f32 = 14.0;
 const ACCENT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x00, 0x78, 0xD4);
 /// A file name is never truncated below this to make room for its stats.
 const MIN_NAME_WIDTH: f32 = 30.0;
-/// Minimum width for the sidebar panel.
 pub const SIDEBAR_MIN_WIDTH: f32 = 150.0;
 
-/// Render the file list sidebar panel.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
-    // Derive sidebar font sizes from the main font size.
     let sidebar_font_size = (state.settings.font.size * super::common::UI_FONT_RATIO).round();
 
-    // App name + version — subtle, dimmed label.
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.add_space(4.0);
@@ -55,7 +51,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let total_added = state.cached_total_added;
     let total_deleted = state.cached_total_deleted;
 
-    // Pre-measure widths using a single galley call for the monospace font.
+    // Monospace, so one glyph's width measures every label.
     let reviewed_text = format!("{reviewed_count}/{total_count} reviewed");
     let mono_font = egui::FontId::monospace(sidebar_font_size);
     let char_width = ui
@@ -65,7 +61,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         .x;
     let reviewed_width = reviewed_text.len() as f32 * char_width;
 
-    // Build stat text: "+N −M" with char-count based width estimate.
     let added_text = if total_added > 0 {
         Some(format!("+{total_added}"))
     } else {
@@ -121,7 +116,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     });
     ui.add_space(4.0);
 
-    // Progress bar.
     let bar_height = 3.0;
     let bar_width = ui.available_width();
     let (bar_rect, _) =
@@ -326,8 +320,6 @@ fn clickable_row(
     .response
 }
 
-/// Render the inner contents of a file row in the sidebar.
-///
 /// Returns `true` if the review checkbox was toggled.
 fn render_file_row_inner(
     ui: &mut egui::Ui,
@@ -354,7 +346,6 @@ fn render_file_row_inner(
     ui.add_space(2.0);
     ui.add_space(indent);
 
-    // Review checkbox.
     let mut reviewed_mut = reviewed;
     let cb_response = ui.add(egui::Checkbox::without_text(&mut reviewed_mut));
     let cb_clicked = cb_response.changed();
@@ -402,7 +393,7 @@ fn render_file_row_inner(
     } else {
         egui::RichText::new(name)
     };
-    // Truncated to leave room for the stats; egui shows a tooltip when elided.
+    // Truncated to leave room for the stats.
     let name_galley = egui::WidgetText::from(name_text).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),

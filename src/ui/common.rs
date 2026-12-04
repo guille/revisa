@@ -25,7 +25,6 @@ pub const FONT_BOLD: &str = "mono-bold";
 pub const FONT_ITALIC: &str = "mono-italic";
 pub const FONT_BOLD_ITALIC: &str = "mono-bold-italic";
 
-/// Returns the symbol and color for a given file change kind.
 pub fn kind_symbol_colored(kind: FileChangeKind) -> (&'static str, egui::Color32) {
     match kind {
         FileChangeKind::Modified => ("M", COLOR_MODIFIED),
@@ -37,22 +36,18 @@ pub fn kind_symbol_colored(kind: FileChangeKind) -> (&'static str, egui::Color32
 
 // --- Nerd Font icons with ASCII fallbacks ---
 
-/// Directory arrow when expanded.
 pub fn icon_dir_expanded(nerdfont: bool) -> &'static str {
     if nerdfont { "\u{f07c}" } else { "v" }
 }
 
-/// Directory arrow when collapsed.
 pub fn icon_dir_collapsed(nerdfont: bool) -> &'static str {
     if nerdfont { "\u{f07b}" } else { ">" }
 }
 
-/// Fold expand-down indicator.
 pub fn icon_fold_down(nerdfont: bool) -> &'static str {
     if nerdfont { "\u{f4d9}" } else { "v" }
 }
 
-/// Fold expand-up indicator.
 pub fn icon_fold_up(nerdfont: bool) -> &'static str {
     if nerdfont { "\u{f4da}" } else { "^" }
 }
@@ -67,52 +62,47 @@ pub fn icon_chevron_right(nerdfont: bool) -> &'static str {
     if nerdfont { "\u{f054}" } else { "\u{25b8}" }
 }
 
-/// Fold single-region indicator (small hidden region).
+/// Fold indicator for a small hidden region.
 pub fn icon_fold_single(nerdfont: bool) -> &'static str {
     if nerdfont { "\u{f48c}" } else { "---" }
 }
 
-/// Arrow for rename display (old → new).
 pub fn icon_rename_arrow(nerdfont: bool) -> &'static str {
     if nerdfont { " \u{ea9c} " } else { " -> " }
 }
 
-/// Sidebar toggle when sidebar is shown.
 pub fn icon_sidebar_shown(nerdfont: bool) -> &'static str {
     if nerdfont { "\u{f0c9}" } else { "[=]" }
 }
 
-/// Sidebar toggle when sidebar is hidden.
 pub fn icon_sidebar_hidden(nerdfont: bool) -> &'static str {
     if nerdfont { "\u{f054}" } else { "[>]" }
 }
 
-/// Checkmark icon (e.g. review complete).
 pub fn icon_check(nerdfont: bool) -> &'static str {
     if nerdfont { "\u{f00c}" } else { "✓" }
 }
 
-/// Search / magnifying glass icon.
 pub fn icon_search(nerdfont: bool) -> &'static str {
     if nerdfont { "\u{f002}" } else { "\u{1f50d}" }
 }
 
-/// Quick picker icon (file switcher).
+/// File switcher.
 pub fn icon_picker(nerdfont: bool) -> &'static str {
     if nerdfont { "\u{ea94}" } else { "\u{25b7}" }
 }
 
-/// External link icon (open in editor).
+/// Open in editor.
 pub fn icon_external(nerdfont: bool) -> &'static str {
     if nerdfont { "\u{f08e}" } else { "↗" }
 }
 
-/// Columns icon (side-by-side view).
+/// Side-by-side view.
 pub fn icon_columns(nerdfont: bool) -> &'static str {
     if nerdfont { "\u{f0db}" } else { "||" }
 }
 
-/// Unified view icon (stacked lines).
+/// Unified view.
 pub fn icon_unified(nerdfont: bool) -> &'static str {
     if nerdfont { "\u{f039}" } else { "≡" }
 }
@@ -131,7 +121,6 @@ pub fn collapse_path(path: &str, max_width: f32, char_width: f32) -> Vec<(String
 
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() <= 1 {
-        // Single component (just a filename) — truncate if needed.
         if path.chars().count() > total_chars && total_chars > 1 {
             let truncated: String = path.chars().take(total_chars.saturating_sub(1)).collect();
             return vec![(format!("{truncated}…"), true)];
@@ -141,7 +130,6 @@ pub fn collapse_path(path: &str, max_width: f32, char_width: f32) -> Vec<(String
 
     let mut shortened: Vec<(String, bool)> = parts.iter().map(|p| (p.to_string(), false)).collect();
 
-    // Collapse directories left-to-right to first char.
     for i in 0..shortened.len() - 1 {
         let current_len: usize = shortened
             .iter()
@@ -166,7 +154,6 @@ pub fn collapse_path(path: &str, max_width: f32, char_width: f32) -> Vec<(String
         - 1;
     if current_len > total_chars {
         let last = shortened.len() - 1;
-        // Budget for filename = total_chars minus (prefix dirs + separators).
         let prefix_len: usize = shortened[..last]
             .iter()
             .map(|(s, _)| s.chars().count())

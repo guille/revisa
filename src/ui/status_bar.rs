@@ -18,13 +18,11 @@ pub struct StatusBarCache {
 }
 
 /// Render the status bar content inside a horizontal layout.
-/// `font_size` is the pre-computed status bar font size.
 pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
     let nf = state.settings.behavior.use_nerdfont_icons;
     let muted = egui::Color32::from_rgb(0x8B, 0x94, 0x9E);
     let bright = egui::Color32::from_gray(0xCC);
 
-    // Sidebar toggle button (left-most).
     let icon = if state.sidebar_visible {
         common::icon_sidebar_shown(nf)
     } else {
@@ -45,8 +43,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
     });
     ui.add_space(common::PANEL_H_MARGIN);
 
-    // Current hunk position: the segment walks below only change on
-    // scroll/file/mode/fold transitions, so recompute only when the key moves.
     let vp_rows = state.viewport_rows().unwrap_or(30);
     let total_rows_cached = state
         .diff_cache
@@ -72,7 +68,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
         );
     }
 
-    // Inline diff stats.
     if let Some(stat) = state
         .diff_stats
         .get(state.selected_file())
@@ -104,7 +99,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
         }
     }
 
-    // File position and review progress (rebuilt on selection/review changes).
     let file_key = (
         state.selected_file(),
         state.cached_visible_count,
@@ -133,9 +127,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
             .color(muted),
     );
 
-    // Right-aligned: next button + help button + loading indicator.
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        // Help button (rightmost).
         let help_icon = if nf { "\u{eb32}" } else { "?" };
         let help_btn = ui.button(
             egui::RichText::new(help_icon)
@@ -147,7 +139,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
         }
         help_btn.on_hover_text("Toggle help (?)");
 
-        // "Next" button.
         let is_reviewed = state.is_reviewed(state.selected_file());
         let next_label = if is_reviewed {
             "→ Next".to_string()
@@ -177,7 +168,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
             });
         });
 
-        // Loading indicator (transient).
         if !state.all_loaded() {
             let (computed, total) = state.load_progress();
             ns_label(
@@ -198,7 +188,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
             ui.add(egui::Spinner::new().size(font_size));
         }
 
-        // Review complete indicator.
         if state.cached_visible_count > 0
             && state.cached_reviewed_count == state.cached_visible_count
         {
@@ -214,7 +203,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, font_size: f32) {
 }
 
 /// Compute the "Hunk i/n" label for the current scroll position.
-/// Costs two fold-segment walks plus hunk scans — callers cache the result.
 fn hunk_label(state: &AppState, vp_rows: usize) -> String {
     let Some(diff_data) = state.diff_cache.get(&state.selected_file()) else {
         return String::new();
@@ -240,7 +228,7 @@ fn hunk_label(state: &AppState, vp_rows: usize) -> String {
     let mut current_hunk = if let Some(h) = in_viewport {
         h
     } else {
-        // No hunk starts in viewport — fall back to last-passed hunk.
+        // No hunk overlaps the viewport — fall back to the last one passed.
         diff_data
             .hunks
             .iter()
@@ -252,7 +240,6 @@ fn hunk_label(state: &AppState, vp_rows: usize) -> String {
     if current_hunk == 0 && total_hunks > 0 {
         current_hunk = 1;
     }
-    // When scrolled to the bottom, snap to the last hunk.
     if state.scroll_row() + vp_rows >= total_view_rows && total_hunks > 0 {
         current_hunk = total_hunks;
     }

@@ -277,8 +277,7 @@ const CORPUS_THROTTLE: std::time::Duration = std::time::Duration::from_millis(25
 pub struct SearchState {
     /// Whether the search sidebar is visible.
     pub open: bool,
-    /// Whether the sidebar was hidden before search was opened.
-    /// Used to restore sidebar visibility when search closes.
+    /// Whether the sidebar was hidden before search opened, to restore on close.
     pub sidebar_was_hidden: bool,
     /// Whether the search input needs focus on the next frame.
     pub needs_focus: bool,
@@ -301,7 +300,6 @@ pub struct SearchState {
 }
 
 impl SearchState {
-    /// Clear all search results.
     pub fn clear_results(&mut self) {
         self.results = SearchResults::default();
         self.current = 0;
@@ -319,7 +317,7 @@ impl SearchState {
     ) {
         self.searching = false;
         if query != self.query {
-            return; // stale results, query changed since dispatch
+            return;
         }
         self.results = results;
         self.forget_files(excluded);
@@ -484,7 +482,7 @@ impl<'a> Highlights<'a> {
     }
 }
 
-/// The diff data search reads, shared with the `FileDiffData` it came from.
+/// The diff data search reads.
 #[derive(Clone)]
 pub struct SearchableFileData {
     aligned_rows: Arc<Vec<AlignedRow>>,
@@ -494,8 +492,7 @@ pub struct SearchableFileData {
 }
 
 impl SearchableFileData {
-    /// Snapshot a file for background searching. Content and rows are
-    /// Arc-shared with `FileDiffData`, so this is refcount bumps, not copies.
+    /// Snapshot a file for background searching.
     pub fn from_diff_data(data: &FileDiffData) -> Self {
         Self {
             aligned_rows: Arc::clone(&data.aligned_rows),
@@ -536,7 +533,6 @@ fn compute_file_matches(data: &SearchableFileData, query: &str) -> Vec<LineMatch
     }
 
     let query_lower: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
-    // All-ASCII queries take a byte-window fast path on ASCII lines.
     let query_ascii: Option<Vec<u8>> = query_lower
         .iter()
         .all(char::is_ascii)
@@ -572,8 +568,7 @@ struct PreparedQuery<'a> {
     ascii: Option<&'a [u8]>,
 }
 
-/// Reusable buffers for the char-based fallback path, avoiding per-line
-/// allocations when searching non-ASCII content.
+/// Per-line buffers for the char-based path, reused across lines.
 #[derive(Default)]
 struct LineScratch {
     chars: Vec<(usize, char)>,
@@ -582,11 +577,8 @@ struct LineScratch {
 
 /// Case-insensitive substring search, emitting each match's byte range.
 ///
-/// ASCII lines with ASCII queries are matched on byte windows without any
-/// allocation; ASCII bytes never occur inside multi-byte UTF-8 sequences, so
-/// the resulting offsets are valid char boundaries. Everything else falls
-/// back to char-based iteration, which produces correct byte ranges even for
-/// multi-byte UTF-8 characters.
+/// ASCII queries on ASCII lines compare byte windows without allocating;
+/// everything else goes char by char so ranges land on char boundaries.
 fn find_in_line(
     line: &str,
     query: PreparedQuery<'_>,
@@ -622,8 +614,8 @@ fn find_in_line(
     scratch.lower.clear();
     scratch.lower.extend(scratch.chars.iter().map(|&(_, c)| {
         let mut lower = c.to_lowercase();
-        // For most characters, to_lowercase yields exactly one char.
-        // For the rare multi-char case (e.g., 'İ' -> 'i̇'), take just the first.
+        // One char per char keeps indices aligned with `chars`, though 'İ'
+        // lowercases to two.
         lower.next().unwrap_or(c)
     }));
 
@@ -1133,7 +1125,6 @@ mod tests {
         );
 
         let matches = matches_in(&data, "hello");
-        // "hello" appears in row 0, both left and right (same content).
         assert_eq!(
             matches,
             [
@@ -1154,7 +1145,7 @@ mod tests {
     #[test]
     fn test_case_insensitive() {
         let data = make_diff_data(vec!["Hello WORLD"], vec!["hello world"], vec![both(0)]);
-        assert_eq!(matches_in(&data, "hello world").len(), 2); // Both sides match.
+        assert_eq!(matches_in(&data, "hello world").len(), 2);
     }
 
     #[test]
@@ -1200,7 +1191,7 @@ mod tests {
 
     #[test]
     fn test_unicode_byte_offsets() {
-        // "café " is 6 bytes (c=1, a=1, f=1, é=2, space=1), so "latte" starts at byte 6.
+        // é is 2 bytes, so "latte" starts at byte 6.
         let matches = matches_in(&same_both_sides(&["café latte"]), "latte");
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0].range, 6..11);
@@ -1219,9 +1210,8 @@ mod tests {
     fn test_byte_to_char_offset() {
         assert_eq!(byte_offset_to_char_offset("hello", 0), 0);
         assert_eq!(byte_offset_to_char_offset("hello", 5), 5);
-        // "café" = c(1) a(1) f(1) é(2) = 5 bytes, 4 chars
+        // é is 2 bytes.
         assert_eq!(byte_offset_to_char_offset("café", 5), 4);
-        // Byte offset 3 is start of é, which is char index 3.
         assert_eq!(byte_offset_to_char_offset("café", 3), 3);
     }
 
@@ -1231,7 +1221,6 @@ mod tests {
         let mut state = searched("test", &cache);
         assert_eq!(state.total_matches(), 2);
 
-        // Add file 1 (background thread delivered it).
         cache.insert(1, same_both_sides(&["test again"]));
         search_corpus(&mut state, &cache);
         assert_eq!(state.total_matches(), 4);

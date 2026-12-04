@@ -42,16 +42,14 @@ pub struct FilePair {
     pub left_path: Option<PathBuf>,
     /// Absolute path to the right (new) file, if it exists.
     pub right_path: Option<PathBuf>,
-    /// Unix permission mode of the old file (e.g. `0o100644`).
+    /// Permission bits of the old file (e.g. `0o644`).
     pub left_mode: Option<u32>,
-    /// Unix permission mode of the new file (e.g. `0o100755`).
+    /// Permission bits of the new file (e.g. `0o755`).
     pub right_mode: Option<u32>,
 }
 
 impl FilePair {
-    /// Format the mode change for display (e.g. "100644 → 100755").
-    /// Returns `None` if there is no mode change.
-    /// Return old and new modes if they differ.
+    /// Old and new modes, if they differ.
     pub fn mode_change(&self) -> Option<(u32, u32)> {
         if let (Some(a), Some(b)) = (self.left_mode, self.right_mode)
             && a != b
@@ -81,9 +79,8 @@ struct EntryMeta {
 
 /// Walk two directory trees and pair files by relative path.
 ///
-/// Symlinks are resolved when reading content, but the walk itself follows symlinks
-/// to find all files. Files present in both directories with identical content are
-/// skipped (they are unchanged).
+/// Symlinks are followed. With `filter_unchanged`, files with identical
+/// content and mode on both sides are skipped.
 pub fn walk_and_pair(
     left_dir: &Path,
     right_dir: &Path,
@@ -144,8 +141,7 @@ pub fn walk_and_pair(
     Ok(pairs)
 }
 
-/// Maximum number of lines to consider for rename similarity computation.
-/// Files larger than this are skipped to avoid expensive diff operations.
+/// Rename detection skips files over this many lines.
 const RENAME_MAX_LINES: usize = 10_000;
 
 /// Fallback for `RenameLimit::Git` when `diff.renameLimit` is unset or git is
@@ -174,10 +170,9 @@ pub static RENAME_DIFFS: std::sync::atomic::AtomicUsize = std::sync::atomic::Ato
 /// Detect renames among Deleted/Added pairs by content similarity.
 ///
 /// Exact matches are resolved first via a content map in O(D + A). Remaining
-/// candidate pairs are pruned with `similarity_upper_bound` (lossless: derived
-/// from line counts alone), scored with a full line diff in parallel, then
-/// greedily assigned from highest similarity downward. Binary files (non-UTF-8)
-/// and files exceeding `RENAME_MAX_LINES` are skipped.
+/// candidate pairs are pruned by similarity upper bounds, scored with a full
+/// line diff in parallel, then greedily assigned from highest similarity
+/// downward. Non-UTF-8 files and files over `RENAME_MAX_LINES` are skipped.
 ///
 /// The inexact phase is gated by `rename_limit` like git's `diff.renameLimit`:
 /// when either side has more unmatched candidates than the limit, it is skipped
@@ -185,7 +180,6 @@ pub static RENAME_DIFFS: std::sync::atomic::AtomicUsize = std::sync::atomic::Ato
 fn detect_renames(pairs: &mut Vec<FilePair>, threshold: u8, rename_limit: RenameLimit) {
     use rayon::prelude::*;
 
-    // Collect indices of deleted and added files.
     let deleted_indices: Vec<usize> = pairs
         .iter()
         .enumerate()
@@ -203,7 +197,6 @@ fn detect_renames(pairs: &mut Vec<FilePair>, threshold: u8, rename_limit: Rename
         return;
     }
 
-    // Read file contents using stored absolute paths. Binary files yield None.
     let read_content = |pair: &FilePair, is_left: bool| -> Option<(String, usize)> {
         let path = if is_left {
             pair.left_path.as_ref()?
@@ -212,7 +205,6 @@ fn detect_renames(pairs: &mut Vec<FilePair>, threshold: u8, rename_limit: Rename
         };
         let text = fs::read_to_string(path).ok()?;
         let lines = text.lines().count();
-        // Skip files that are too large for efficient diffing.
         if lines > RENAME_MAX_LINES {
             return None;
         }
@@ -251,9 +243,7 @@ fn detect_renames(pairs: &mut Vec<FilePair>, threshold: u8, rename_limit: Rename
         }
     }
 
-    // Inexact detection cost grows with unmatched_del × unmatched_add, so it
-    // is gated like git's diff.renameLimit. The limit is only resolved (which
-    // may shell out to git) when there is inexact work to do.
+    // Resolved lazily: it may shell out to git.
     let unmatched = |contents: &[Option<(String, usize)>], matched: &[bool]| {
         contents
             .iter()
@@ -336,10 +326,8 @@ fn detect_renames(pairs: &mut Vec<FilePair>, threshold: u8, rename_limit: Rename
             })
             .collect();
 
-        // Sort by similarity descending for globally optimal greedy matching.
+        // Greedy: highest similarity wins.
         candidates.sort_unstable_by_key(|b| std::cmp::Reverse(b.2));
-
-        // Greedily assign matches: highest similarity wins.
         for (di, ai, sim) in candidates {
             if matched_del[di] || matched_add[ai] {
                 continue;
@@ -375,7 +363,6 @@ fn detect_renames(pairs: &mut Vec<FilePair>, threshold: u8, rename_limit: Rename
         remove_indices.push(*add_idx);
     }
 
-    // Remove the added entries that were merged.
     let remove: HashSet<usize> = remove_indices.into_iter().collect();
     let mut idx = 0;
     pairs.retain(|_| {
@@ -426,10 +413,7 @@ fn sorted_intersection_count(a: &[u64], b: &[u64]) -> usize {
     count
 }
 
-/// Compute line-level similarity between two text contents as a percentage (0–100).
-///
-/// Uses `similar::TextDiff` to count matching lines, then computes
-/// `2 * matches / (lines_a + lines_b) * 100`.
+/// Line-level similarity (0–100), counting matches with a Myers line diff.
 fn line_similarity(a: &str, b: &str) -> u8 {
     let total_lines = a.lines().count() + b.lines().count();
 
@@ -501,7 +485,6 @@ fn walk_dir_recursive(
             }
         };
         let path = entry.path();
-        // Resolve symlinks for metadata check.
         let metadata = match fs::metadata(&path) {
             Ok(m) => m,
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
@@ -520,7 +503,7 @@ fn walk_dir_recursive(
                 let canonical = fs::canonicalize(&path)
                     .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
                 if !visited_dirs.insert(canonical) {
-                    continue; // symlink loop — skip
+                    continue;
                 }
             }
             walk_dir_recursive(root, &path, result, visited_dirs)?;
@@ -699,13 +682,11 @@ mod tests {
     #[test]
     fn test_symlink_resolved() {
         let (left, right) = setup_dirs(&[("foo.rs", "content")], &[]);
-        // Create a symlink in right pointing to the left file
         let target = left.path().join("foo.rs");
         let link = right.path().join("foo.rs");
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
         let pairs = walk_and_pair(left.path(), right.path(), true, RenameLimit::Fixed(0)).unwrap();
-        // Both sides have identical content (symlink resolved), so should be empty
         assert_eq!(pairs, []);
     }
 
@@ -715,11 +696,9 @@ mod tests {
         let sub = dir.path().join("sub");
         fs::create_dir(&sub).unwrap();
         fs::write(sub.join("file.rs"), "content").unwrap();
-        // Create a symlink loop: sub/loop -> parent dir
         std::os::unix::fs::symlink(dir.path(), sub.join("loop")).unwrap();
 
         let other = tempfile::tempdir().unwrap();
-        // Should complete without infinite recursion
         let pairs = walk_and_pair(dir.path(), other.path(), true, RenameLimit::Fixed(0)).unwrap();
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0].relative_path, PathBuf::from("sub/file.rs"));
@@ -727,7 +706,6 @@ mod tests {
 
     #[test]
     fn test_rename_identical_content() {
-        // File moved from old.rs to new.rs with identical content → Renamed(100%).
         let (left, right) = setup_dirs(
             &[("old.rs", "fn main() {}\nfn foo() {}\nfn bar() {}\n")],
             &[("new.rs", "fn main() {}\nfn foo() {}\nfn bar() {}\n")],
@@ -746,7 +724,6 @@ mod tests {
 
     #[test]
     fn test_rename_with_modifications() {
-        // File moved and partially modified — should still be detected as rename.
         let old_content = "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\n";
         let new_content =
             "line1\nline2\nchanged\nline4\nline5\nline6\nline7\nline8\nline9\nline10\n";
@@ -766,7 +743,6 @@ mod tests {
 
     #[test]
     fn test_no_rename_when_too_different() {
-        // Completely different content — should remain as separate delete + add.
         let (left, right) = setup_dirs(
             &[(
                 "old.rs",
@@ -834,7 +810,6 @@ mod tests {
 
     #[test]
     fn test_rename_best_match_wins() {
-        // Two added files, one deleted file. The deleted file is most similar to one of them.
         let original = "fn main() {\n    println!(\"hello\");\n}\n";
         let close_match = "fn main() {\n    println!(\"hello world\");\n}\n";
         let far_match = "struct Foo {\n    bar: i32,\n}\n";
@@ -843,7 +818,6 @@ mod tests {
             &[("close.rs", close_match), ("far.rs", far_match)],
         );
         let pairs = walk_and_pair(left.path(), right.path(), true, RenameLimit::Fixed(0)).unwrap();
-        // Should have 2 entries: renamed (original→close) + added (far).
         assert_eq!(pairs.len(), 2);
         let renamed = pairs
             .iter()
@@ -859,7 +833,6 @@ mod tests {
 
     #[test]
     fn test_rename_does_not_affect_modified_files() {
-        // A modified file + a rename should both be detected correctly.
         let (left, right) = setup_dirs(
             &[
                 ("keep.rs", "old content"),
@@ -989,28 +962,23 @@ mod tests {
 
     #[test]
     fn test_rename_multiple_competing() {
-        // D1 and D2 both deleted; A1 and A2 both added.
-        // D1 is 90% similar to A1 and 60% to A2.
-        // D2 is 80% similar to A1 and 70% to A2.
-        // Global best: D1↔A1 (90%), D2↔A2 (70%).
+        // D1↔A1 (90%) beats D2↔A1 (80%), leaving D2↔A2 (70%).
         let base = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
-        let d1 = base; // identical to base
-        let d2 = "l1\nl2\nX\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n"; // 1 line changed
-        let a1 = "l1\nY\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n"; // 1 line changed from base
-        let a2 = "l1\nl2\nl3\nZ\nl5\nW\nl7\nl8\nl9\nl10\n"; // 2 lines changed from d2
+        let d1 = base;
+        let d2 = "l1\nl2\nX\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
+        let a1 = "l1\nY\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n";
+        let a2 = "l1\nl2\nl3\nZ\nl5\nW\nl7\nl8\nl9\nl10\n";
         let (left, right) = setup_dirs(
             &[("d1.rs", d1), ("d2.rs", d2)],
             &[("a1.rs", a1), ("a2.rs", a2)],
         );
         let pairs = walk_and_pair(left.path(), right.path(), true, RenameLimit::Fixed(0)).unwrap();
         assert_eq!(pairs.len(), 2);
-        // Both should be renames.
         assert!(
             pairs
                 .iter()
                 .all(|p| matches!(p.kind, FileChangeKind::Renamed { .. }))
         );
-        // D1 should match A1 (highest similarity).
         let d1_rename = pairs
             .iter()
             .find(|p| p.old_relative_path.as_deref() == Some(Path::new("d1.rs")));
@@ -1020,9 +988,7 @@ mod tests {
 
     #[test]
     fn test_rename_binary_files_not_matched() {
-        // Binary content in left, text in right — should not be matched as rename.
         let (left, right) = setup_dirs(&[], &[("new.rs", "fn main() {}")]);
-        // Write binary content to left.
         let bin_path = left.path().join("old.bin");
         fs::write(&bin_path, [0x00, 0x01, 0xFF, 0xFE, 0x89, 0x50]).unwrap();
         let pairs = walk_and_pair(left.path(), right.path(), true, RenameLimit::Fixed(0)).unwrap();
@@ -1033,7 +999,6 @@ mod tests {
 
     #[test]
     fn test_rename_empty_files_match() {
-        // Two empty files: deleted empty + added empty → rename at 100%.
         let (left, right) = setup_dirs(&[("old_empty.rs", "")], &[("new_empty.rs", "")]);
         let pairs = walk_and_pair(left.path(), right.path(), true, RenameLimit::Fixed(0)).unwrap();
         assert_eq!(pairs.len(), 1);

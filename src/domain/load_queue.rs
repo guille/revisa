@@ -184,7 +184,7 @@ mod tests {
         q.landed(1);
         q.landed(99);
         assert_eq!(q.outstanding(), 1, "landing is idempotent and total");
-        q.landed(2); // landed without being handed out: done, never handed out
+        q.landed(2); // landed without being handed out
         assert_eq!(q.outstanding(), 0);
         assert!(q.next().is_none());
     }

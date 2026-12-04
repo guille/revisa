@@ -14,18 +14,15 @@ use syntect::parsing::{
 pub mod cache;
 
 /// A styled span for a single segment of a line.
-/// Combines syntax highlighting (foreground) with diff annotation (background).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StyledSpan {
     /// Byte range into the line string.
     pub range: Range<usize>,
-    /// Foreground color (from syntax highlighting).
-    pub fg: [u8; 4], // RGBA
-    /// Background color (from diff annotation).
-    pub bg: [u8; 4], // RGBA
-    /// Whether text is bold.
+    /// RGBA, from syntax highlighting.
+    pub fg: [u8; 4],
+    /// RGBA, from the diff annotation.
+    pub bg: [u8; 4],
     pub bold: bool,
-    /// Whether text is italic.
     pub italic: bool,
 }
 
@@ -78,15 +75,13 @@ impl StyleInterner {
         id
     }
 
-    /// Consume the interner, keeping only the table.
     pub fn finish(self) -> Vec<SpanStyle> {
         self.styles
     }
 }
 
-/// Flat per-row styled spans: one contiguous span buffer plus a row-offset
-/// index. Replaces a `Vec<Vec<StyledSpan>>` — no per-row heap allocation,
-/// and styles live in a shared table referenced by index.
+/// Flat per-row styled spans: one span buffer plus a row-offset index, so
+/// rows need no allocation of their own. Styles index a shared table.
 #[derive(Default)]
 pub struct StyledRows {
     spans: Vec<PackedSpan>,
@@ -146,9 +141,8 @@ impl StyledRows {
     }
 }
 
-/// Cached syntax highlighting data for a file: per-line spans.
+/// Per-line syntax spans for a file.
 pub struct HighlightedFile {
-    /// Per-line syntax spans: Vec of (style, byte_range) for each line.
     pub lines: Vec<Vec<SyntaxSpan>>,
 }
 
@@ -194,7 +188,7 @@ struct Pending<'a> {
 struct Cursor<'a> {
     parse: Option<ParseState>,
     colour: Colour,
-    /// The parser's count of lines seen, which corrections name rows by.
+    /// Lines handed to the parser so far.
     line: usize,
     pending: Vec<Pending<'a>>,
 }
@@ -513,16 +507,12 @@ impl Highlighter {
 
     /// Load syntax set. Priority: user cache > embedded bundle.
     fn load_syntax_set() -> SyntaxSet {
-        // 1. Try user's custom cache (built with `revisa build-cache`).
         if let Some(ss) = cache::load_syntax_cache() {
             return ss;
         }
-
-        // 2. Embedded bundle (always available).
         cache::load_bundled_syntaxes()
     }
 
-    /// Load the default theme embedded from assets/themes/default.tmTheme.
     fn default_theme() -> Theme {
         static BUNDLED_THEME: &[u8] = include_bytes!("../../assets/themes/default.tmTheme");
         let cursor = std::io::Cursor::new(BUNDLED_THEME);
@@ -530,7 +520,6 @@ impl Highlighter {
             .expect("bundled default.tmTheme should be valid")
     }
 
-    /// Get the default foreground color from the theme.
     pub fn default_fg(&self) -> [u8; 4] {
         let fg = self.theme.settings.foreground.unwrap_or(SyntectColor {
             r: 200,
@@ -789,7 +778,7 @@ mod tests {
     fn test_compose_unchanged_has_transparent_bg() {
         let spans = vec![make_syntax_span(0..5, 100, 100, 100)];
         let result = compose_line(&spans, DiffBg::None, 5, [200, 200, 200, 255], test_colors());
-        assert_eq!(result[0].bg, [0, 0, 0, 0]); // transparent
+        assert_eq!(result[0].bg, [0, 0, 0, 0]);
     }
 
     /// `highlight_pair` against each side highlighted on its own. Returns
@@ -1374,11 +1363,7 @@ mod tests {
         assert_eq!(got.lines[2..], [[], []]);
     }
 
-    /// Syntax detection reads only its two arguments — never the filesystem.
-    ///
-    /// Every case below uses a path that does not exist relative to the test
-    /// CWD, so any implementation that opens `filename` (as
-    /// `SyntaxSet::find_syntax_for_file` does) fails these.
+    /// None of these paths exist relative to the test CWD.
     #[test]
     fn test_detect_syntax_never_touches_disk() {
         let h = Highlighter::new(None);
@@ -1428,7 +1413,6 @@ mod tests {
         let content = "fn main() {\n    println!(\"hello\");\n}\n";
         let result = h.highlight_file(content, "test.rs");
         assert_eq!(result.lines.len(), 3);
-        // Each line should have at least one span.
         assert_ne!(result.lines[0], []);
     }
 
@@ -1469,7 +1453,7 @@ mod tests {
             [200, 200, 200, 255],
             test_colors(),
         );
-        assert_eq!(result[0].bg, [0x3A, 0x1E, 0x1E, 255]); // same as removed
+        assert_eq!(result[0].bg, [0x3A, 0x1E, 0x1E, 255]);
     }
 
     #[test]

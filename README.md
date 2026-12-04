@@ -92,7 +92,7 @@ Furthermore, since revisa is very tailored to _my_ use case, it has the sort of 
 
 ### Settings
 
-Revisa accepts many tweaks to the look and behavior of the app. These can be configured with a TOML file. By default, it will be in `XDG_CONFIG_DIR/revisa/config.toml`, with a fallback to `~/.config/revisa/config.toml`.
+Revisa accepts many tweaks to the look and behavior of the app. These can be configured with a TOML file. By default, it will be in `$XDG_CONFIG_HOME/revisa/config.toml`, with a fallback to `~/.config/revisa/config.toml`.
 
 You can use a custom path by passing the `--config` flag to the diff subcommand.
 
@@ -106,7 +106,7 @@ Revisa uses syntect to perform syntax highlighting. The binary ships with:
 - [Sublime Text's default syntaxes](https://github.com/sublimehq/Packages/). These cover most mainstream languages.
 - Some extra syntaxes for languages I use.
 
-If you want to add more syntaxes, you can do that by putting `*.sublime-syntax` files inside `XDG_CONFIG_DIR/revisa/syntaxes/` and running `revisa build-cache`.
+If you want to add more syntaxes, you can do that by putting `*.sublime-syntax` files inside `$XDG_CONFIG_HOME/revisa/syntaxes/` and running `revisa build-cache`.
 
 In the future revisa will support automatically loading syntaxes from [bat](https://github.com/sharkdp/bat/) if it is installed on the system. It is already implemented but revisa uses an unreleased version of syntect and the dumps are not compatible.
 

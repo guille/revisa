@@ -164,8 +164,8 @@ fn assert_uniform_pitch(harness: &Harness<'_, AppState>, pitch: f32, context: &s
     }
 }
 
-/// As measured on the pre-virtualization sidebar: 20px rows (egui's interact
-/// height) until the font outgrows them, plus 3px spacing.
+/// 20px rows (egui's interact height) until the font outgrows them, plus 3px
+/// spacing.
 #[test]
 fn row_pitch_follows_font_size() {
     for (size, pitch) in [(9.0, 23.0), (14.0, 23.0), (28.0, 34.0)] {

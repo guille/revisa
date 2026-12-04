@@ -6,7 +6,6 @@ use super::common::kind_symbol_colored;
 
 const SCRIM_COLOR: egui::Color32 = egui::Color32::from_black_alpha(128);
 
-/// State for the quick picker overlay.
 pub struct QuickPicker {
     open: bool,
     query: String,
@@ -115,7 +114,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
         return false;
     }
 
-    // Build file name cache on first frame after opening.
     if picker.cached_names.is_empty() && !state.file_pairs.is_empty() {
         picker.cached_names = state
             .file_pairs
@@ -126,7 +124,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
             .collect();
         // Filtered results index into the names, so they're stale now.
         picker.cached_filter_query = None;
-        // Start with the current file highlighted.
         if let Some(orig) = picker.original.map(|o| o.file)
             && let Some(pos) = picker.cached_names.iter().position(|(i, _, _)| *i == orig)
         {
@@ -138,12 +135,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
     // Take ownership of cached_names temporarily to avoid borrow conflicts.
     let file_names = std::mem::take(&mut picker.cached_names);
 
-    // Parse query: split into fuzzy part and optional line number on last ':'.
     let (fuzzy_query, goto_line) = parse_goto_line(&picker.query);
     let fuzzy_query = fuzzy_query.to_string();
     let ends_with_colon = picker.query.ends_with(':');
 
-    // Recompute filtered results only when the query changes.
     if picker.cached_filter_query.as_deref() != Some(&picker.query) {
         picker.cached_filter_query = Some(picker.query.clone());
         picker.cached_filtered =
@@ -171,7 +166,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
 
     let filtered = std::mem::take(&mut picker.cached_filtered);
 
-    // Clamp selected index.
     if !filtered.is_empty() {
         picker.selected_idx = picker.selected_idx.min(filtered.len() - 1);
     }
@@ -238,7 +232,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
             picker.show(state, idx);
             state.sidebar_scroll_to_selected = true;
         }
-        // Goto line: navigate to the target line number.
         if let Some(line) = chosen_line {
             state.reveal(state.selected_file(), RevealTarget::Line(line));
         }
@@ -246,9 +239,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
         return true;
     }
 
-    // Live preview: switch to the highlighted file.
-    // Don't force diff computation — let the background thread handle it.
-    // The diff view will show a loading indicator if not cached yet.
+    // Live preview of the highlighted file.
     if let Some((names_idx, _, _)) = filtered.get(picker.selected_idx) {
         let file_idx = file_names[*names_idx].0;
         if state.selected_file() != file_idx {
@@ -273,7 +264,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
         return true;
     }
 
-    // Render the overlay.
     let screen_rect = ctx.content_rect();
     let max_picker_height = (screen_rect.height() * 0.7).max(200.0);
 
@@ -295,7 +285,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
                     ui.set_max_width(700.0);
                     ui.spacing_mut().item_spacing.y = 10.0;
 
-                    // Search input with styled container.
                     egui::Frame::NONE
                         .fill(egui::Color32::from_rgb(0x3C, 0x3C, 0x3C))
                         .stroke(egui::Stroke::new(
@@ -339,7 +328,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
                     ui.separator();
                     ui.add_space(4.0);
 
-                    // File list inside a scroll area.
                     let selection_bg = egui::Color32::from_rgb(0x26, 0x4F, 0x78);
                     let hover_bg = egui::Color32::from_rgb(0x2A, 0x2D, 0x2E);
                     let row_margin = egui::Margin::symmetric(10, 3);
@@ -362,7 +350,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
                                 let (file_idx, ref name, ref kind) = file_names[*names_idx];
                                 let is_selected = vis_idx == picker.selected_idx;
 
-                                // Split into filename and parent directory.
                                 let path = std::path::Path::new(name);
                                 let filename =
                                     path.file_name().map_or_default(|f| f.to_string_lossy());
@@ -373,7 +360,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
 
                                 let row_id = ui.scope_id().with(("picker_row", vis_idx));
 
-                                // Check if this row was hovered last frame using egui memory.
+                                // Hover is only known after layout, so paint with last frame's.
                                 let was_hovered = ui.ctx().memory(|mem| {
                                     mem.data.get_temp::<bool>(row_id).unwrap_or(false)
                                 });
@@ -386,7 +373,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
                                     egui::Color32::TRANSPARENT
                                 };
 
-                                // Use Frame::fill to paint background BEFORE content.
                                 let available_width = ui.available_width();
                                 let row_response = egui::Frame::NONE
                                     .fill(bg)
@@ -410,7 +396,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
                                                     egui::Color32::from_gray(0xCC)
                                                 };
                                                 let highlight_color =
-                                                    egui::Color32::from_rgb(0xFF, 0xD7, 0x00); // gold
+                                                    egui::Color32::from_rgb(0xFF, 0xD7, 0x00);
                                                 // Filename byte offset within the full path.
                                                 let fname_offset = name.len() - filename.len();
                                                 let job = highlighted_layout(
@@ -451,10 +437,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
                                         });
                                     });
 
-                                // Store hover state for next frame.
                                 let row_rect = row_response.response.rect;
 
-                                // Auto-scroll to keep selected row visible (only when selection changed).
                                 if is_selected && picker.scroll_to_selected {
                                     ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
                                 }
@@ -485,19 +469,15 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, picker: &mut QuickPicker)
                             }
                         }); // end ScrollArea
 
-                    // Store actual content height for next frame.
                     picker.prev_content_height = scroll_output.content_size.y;
 
-                    // Consume the scroll flag after rendering.
                     picker.scroll_to_selected = false;
                 });
         });
 
-    // Restore cached data for next frame.
     picker.cached_names = file_names;
     picker.cached_filtered = filtered;
 
-    // If the query changed (via TextEdit), reset selection to top.
     if picker.query != prev_query {
         picker.selected_idx = 0;
         picker.scroll_to_selected = true;
@@ -514,7 +494,6 @@ pub struct FuzzyMatch {
 }
 
 /// Fuzzy matching: all characters in `query` must appear in `target` in order.
-/// Returns a `FuzzyMatch` with score and matched positions, or None if no match.
 ///
 /// Scoring heuristics:
 /// - +10 for consecutive matched characters
@@ -542,14 +521,12 @@ pub fn fuzzy_match(query: &str, target: &str) -> Option<FuzzyMatch> {
     let mut last_match_pos: Option<usize> = None;
     let mut positions = Vec::with_capacity(query.len());
 
-    // Find basename start (after last '/'), as a byte offset.
     let basename_start = target.rfind('/').map_or(0, |p| p + 1);
 
     for (pos, (byte_offset, orig_ch)) in target.char_indices().enumerate() {
         if query_chars.peek() == Some(&lower(orig_ch)) {
             query_chars.next();
 
-            // Gap penalty: penalize distance between matched characters.
             if let Some(prev) = last_match_pos {
                 let gap = pos - prev - 1;
                 if gap > 0 {
@@ -558,13 +535,11 @@ pub fn fuzzy_match(query: &str, target: &str) -> Option<FuzzyMatch> {
                         score -= gap as i64;
                     }
                 }
-                // Consecutive match bonus.
                 if gap == 0 {
                     score += 10;
                 }
             }
 
-            // Word-boundary bonus: start of target, after '/', '_', '.', or camelCase.
             let is_boundary = byte_offset == 0
                 || matches!(
                     target_bytes.get(byte_offset.wrapping_sub(1)),
@@ -577,7 +552,6 @@ pub fn fuzzy_match(query: &str, target: &str) -> Option<FuzzyMatch> {
                 score += 8;
             }
 
-            // Basename bonus: matches in the filename are more relevant.
             if byte_offset >= basename_start {
                 score += 15;
             }
@@ -588,12 +562,10 @@ pub fn fuzzy_match(query: &str, target: &str) -> Option<FuzzyMatch> {
         }
     }
 
-    // All query chars must be consumed.
     if query_chars.peek().is_some() {
         return None;
     }
 
-    // Target-length penalty: prefer shorter, more precise matches.
     #[allow(clippy::cast_possible_wrap)]
     {
         score -= (target.len() as i64) / 4;
@@ -602,7 +574,6 @@ pub fn fuzzy_match(query: &str, target: &str) -> Option<FuzzyMatch> {
     Some(FuzzyMatch { score, positions })
 }
 
-/// Convenience wrapper that returns just the score (used in tests).
 #[cfg(test)]
 pub fn fuzzy_score(query: &str, target: &str) -> Option<i64> {
     fuzzy_match(query, target).map(|m| m.score)
@@ -636,7 +607,6 @@ fn highlighted_layout(
         ..Default::default()
     };
 
-    // Build a set of byte positions within this text that should be highlighted.
     let text_end = base_offset + text.len();
     let matched: std::collections::HashSet<usize> = positions
         .iter()
@@ -644,15 +614,13 @@ fn highlighted_layout(
         .map(|&p| p - base_offset)
         .collect();
 
-    // Walk through the text, grouping consecutive chars with same highlight state.
+    // Group consecutive chars with the same highlight state into sections.
     let mut i = 0;
     while i < text.len() {
         let is_match = matched.contains(&i);
         let start = i;
-        // Find the extent of this char (UTF-8).
         let ch_len = text[i..].chars().next().map_or(1, char::len_utf8);
         i += ch_len;
-        // Extend while the next char has the same state.
         while i < text.len() {
             let next_match = matched.contains(&i);
             if next_match != is_match {
@@ -673,7 +641,6 @@ fn highlighted_layout(
     }
 
     if job.sections.is_empty() {
-        // Empty text fallback.
         job.sections.push(LayoutSection {
             leading_space: 0.0,
             byte_range: eframe::egui::text::ByteIndex(0)..eframe::egui::text::ByteIndex(0),
@@ -690,8 +657,7 @@ fn parse_goto_line(query: &str) -> (&str, Option<usize>) {
     if let Some(colon_pos) = query.rfind(':') {
         let after = &query[colon_pos + 1..];
         if after.is_empty() {
-            // Trailing ':' with nothing after — treat as fuzzy query without the colon.
-            // Return a special marker: fuzzy part is before ':', line is None.
+            // Trailing ':' (goto-line pending): fuzzy part without the colon.
             return (&query[..colon_pos], None);
         }
         if let Ok(line) = after.parse::<usize>()
@@ -750,12 +716,9 @@ mod tests {
 
     #[test]
     fn test_fuzzy_unicode_chars() {
-        // Unicode filenames should match correctly.
         assert!(fuzzy_score("café", "café.rs").is_some());
         assert!(fuzzy_score("日本", "日本語.txt").is_some());
-        // Partial match across Unicode chars.
         assert!(fuzzy_score("über", "überall.rs").is_some());
-        // Non-matching Unicode.
         assert!(fuzzy_score("αβ", "gamma.rs").is_none());
     }
 
@@ -824,7 +787,6 @@ mod tests {
 
     #[test]
     fn test_parse_goto_line_path_with_colon() {
-        // "some/path:with:colons:10" → fuzzy = "some/path:with:colons", line = 10
         assert_eq!(
             parse_goto_line("some/path:with:colons:10"),
             ("some/path:with:colons", Some(10))
@@ -838,21 +800,16 @@ mod tests {
 
     #[test]
     fn test_parse_goto_line_trailing_colon() {
-        // "foo:" → fuzzy = "foo", no line number.
         assert_eq!(parse_goto_line("foo:"), ("foo", None));
     }
 
     #[test]
     fn test_parse_goto_line_just_colon() {
-        // ":" → fuzzy = "", no line number.
         assert_eq!(parse_goto_line(":"), ("", None));
     }
 
-    // --- Fuzzy scoring heuristic tests ---
-
     #[test]
     fn test_fuzzy_gap_penalty() {
-        // Tight match should beat scattered match.
         let tight = fuzzy_score("ab", "ab.rs").unwrap();
         let scattered = fuzzy_score("ab", "a_____b.rs").unwrap();
         assert!(tight > scattered, "tight={tight} scattered={scattered}");
@@ -860,7 +817,6 @@ mod tests {
 
     #[test]
     fn test_fuzzy_word_boundary_bonus() {
-        // 'p' at word boundary (after '_') should score better.
         let boundary = fuzzy_score("fp", "file_pair.rs").unwrap();
         let mid_word = fuzzy_score("fp", "fxpair.rs").unwrap();
         assert!(
@@ -871,7 +827,6 @@ mod tests {
 
     #[test]
     fn test_fuzzy_shorter_target_preferred() {
-        // Same match quality, shorter target wins.
         let short = fuzzy_score("mod", "mod.rs").unwrap();
         let long = fuzzy_score("mod", "src/domain/mod.rs").unwrap();
         assert!(short > long, "short={short} long={long}");
@@ -879,7 +834,6 @@ mod tests {
 
     #[test]
     fn test_fuzzy_basename_bonus() {
-        // Match in filename should beat match in directory name.
         let basename = fuzzy_score("app", "src/app.rs").unwrap();
         let dirname = fuzzy_score("app", "app/src/index.rs").unwrap();
         assert!(basename > dirname, "basename={basename} dirname={dirname}");
@@ -887,7 +841,6 @@ mod tests {
 
     #[test]
     fn test_fuzzy_dot_boundary() {
-        // 'r' at dot boundary (.rs) should get bonus.
         let dot = fuzzy_score("r", "file.rs").unwrap();
         let mid = fuzzy_score("r", "filer").unwrap();
         assert!(dot > mid, "dot={dot} mid={mid}");
@@ -895,7 +848,6 @@ mod tests {
 
     #[test]
     fn test_fuzzy_camel_case_boundary() {
-        // Match at camelCase transition.
         let camel = fuzzy_score("fb", "fooBar.rs").unwrap();
         let no_camel = fuzzy_score("fb", "foobr.rs").unwrap();
         assert!(camel > no_camel, "camel={camel} no_camel={no_camel}");

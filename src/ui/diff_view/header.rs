@@ -88,7 +88,6 @@ pub(super) fn render_unified_header(
                 )
             };
 
-            // Measure widths.
             let badge_galley = painter.layout_no_wrap(symbol.to_string(), text_font.clone(), color);
             let badge_w = badge_galley.size().x;
             let badge_h = badge_galley.size().y;
@@ -154,11 +153,9 @@ pub(super) fn render_unified_header(
             let editor_galley = icon(icon_external(nf));
             let editor_w = editor_galley.size().x;
 
-            // Right side total width: mode + gap + editor + gap + copy + right_pad
             let right_icons_w = mode_w + icon_gap + editor_w + icon_gap + copy_w + right_pad;
             let left_icons_w = search_icon_w + left_gap + picker_w + left_pad;
 
-            // Path collapse budget: full width minus badge, spacings, left/right icons, margins, mode annotation.
             let mode_annotation_w = if let Some(ms) = mode_change {
                 let g = painter.layout_no_wrap(
                     format!("  {ms}"),
@@ -178,14 +175,13 @@ pub(super) fn render_unified_header(
                 - spacing
                 - mode_annotation_w;
 
-            // Measure full path width and collapse if needed.
             let path_color = egui::Color32::from_gray(0x99);
             let dim_color = egui::Color32::from_gray(0x60);
 
             let ref_galley = painter.layout_no_wrap("M".to_string(), text_font.clone(), path_color);
             let char_w = ref_galley.size().x;
 
-            // Build path galley: for renames show "old_path → new_path", otherwise just path.
+            // Renames show "old_path → new_path", each half collapsed separately.
             let mut job = egui::text::LayoutJob::default();
             if let Some(old) = old_filename {
                 let arrow = icon_rename_arrow(nf);
@@ -244,22 +240,20 @@ pub(super) fn render_unified_header(
             let path_galley = painter.layout_job(job);
             let path_w = path_galley.size().x;
 
-            // Center badge + path.
             let center_content = badge_w + spacing + path_w;
             let center_zone_left = rect.left() + left_icons_w + spacing;
             let center_zone_right = rect.right() - right_icons_w - spacing;
             let center_zone_w = center_zone_right - center_zone_left;
             let start_x = center_zone_left + ((center_zone_w - center_content) / 2.0).max(0.0);
 
-            // Draw badge (vertically centered).
             painter.galley(
                 egui::pos2(start_x, center_y - badge_galley.size().y / 2.0),
                 badge_galley,
                 egui::Color32::TRANSPARENT,
             );
 
-            // Draw path (vertically centered using badge height as reference
-            // so rename arrows with different glyph metrics don't shift the text).
+            // Center on the badge height so rename arrows with different glyph
+            // metrics don't shift the text.
             let ref_h = badge_h;
             let path_x = start_x + badge_w + spacing;
             painter.galley(
@@ -268,7 +262,6 @@ pub(super) fn render_unified_header(
                 egui::Color32::TRANSPARENT,
             );
 
-            // Draw mode change annotation (dimmed, after path) with hover tooltip.
             if let Some(mode_str) = mode_change {
                 let mode_galley = painter.layout_no_wrap(
                     format!("  {mode_str}"),

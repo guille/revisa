@@ -1,7 +1,6 @@
 use crate::domain::hunk::{AlignedRow, Hunk};
 use std::ops::Range;
 
-/// Diff display mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DiffMode {
     #[default]
@@ -20,7 +19,6 @@ pub enum UnifiedSubRow {
     New,
 }
 
-/// Compute the number of unified view rows for a single aligned row.
 fn unified_row_height(row: &AlignedRow) -> usize {
     match row {
         AlignedRow::Both { modified: true, .. } => 2,
@@ -44,13 +42,11 @@ struct FoldRegion {
 }
 
 impl FoldRegion {
-    /// Number of hidden data rows in this region.
     fn hidden_count(&self) -> usize {
         let len = self.full_range.len();
         len.saturating_sub(self.visible_top + self.visible_bottom)
     }
 
-    /// Whether this region is currently collapsed (has hidden rows).
     fn is_collapsed(&self) -> bool {
         self.hidden_count() > 0
     }
@@ -105,7 +101,6 @@ pub enum ResolvedRow {
     ExpandDown { fold_id: usize },
 }
 
-/// Fold state for a single file's diff view.
 #[derive(Debug, Clone)]
 pub struct FoldState {
     /// Total number of data rows (aligned_rows.len()).
@@ -122,15 +117,14 @@ pub struct FoldState {
     fold_expand_step: usize,
     /// View-rows per fold separator.
     fold_row_height: usize,
-    /// Prefix-sum of unified view rows per data row, independent of folds.
-    /// Length = total_data_rows + 1. offset[i] = cumulative unified view rows for data rows 0..i.
+    /// Prefix sum of unified view rows per data row, ignoring folds:
+    /// `offsets[i]` covers data rows `0..i`.
     unified_offsets: Vec<usize>,
     /// Cached total view rows (unified).
     total_view_rows_unified: usize,
 }
 
 impl FoldState {
-    /// Create fold state for a file's aligned rows and hunks.
     /// Hunks must be sorted by `row_range.start`.
     pub fn new(
         aligned_rows: &[AlignedRow],
@@ -163,7 +157,6 @@ impl FoldState {
         state
     }
 
-    /// The segment list.
     pub fn segments(&self) -> &[Segment] {
         &self.segments
     }
@@ -173,12 +166,10 @@ impl FoldState {
         self.fold_row_height
     }
 
-    /// The unified view-row prefix-sum (length = total data rows + 1).
     pub fn unified_offsets(&self) -> &[usize] {
         &self.unified_offsets
     }
 
-    /// Total view rows for the given mode.
     pub fn total_view_rows(&self, mode: DiffMode) -> usize {
         match mode {
             DiffMode::SideBySide => self.total_view_rows,
@@ -186,7 +177,6 @@ impl FoldState {
         }
     }
 
-    /// View rows a segment occupies in `mode`.
     pub fn segment_height(&self, seg: &Segment, mode: DiffMode) -> usize {
         match seg {
             Segment::Visible { data_range } => {
@@ -303,19 +293,15 @@ impl FoldState {
         None
     }
 
-    /// Count data rows at the start of `data_range` that lie entirely before
-    /// `view_rows` unified view rows from the segment start. Used by the
-    /// renderer to jump to the scroll window in O(log n) instead of walking
-    /// the segment row by row.
+    /// Data rows at the start of `data_range` that end within its first
+    /// `view_rows` unified view rows, so the renderer can jump to the scroll
+    /// window in O(log n).
     pub fn unified_rows_before(&self, data_range: &Range<usize>, view_rows: usize) -> usize {
         let offsets = &self.unified_offsets;
-        // A row is entirely before the window when its end offset is within
-        // the skipped view rows.
         let target = offsets[data_range.start] + view_rows;
         offsets[data_range.start + 1..=data_range.end].partition_point(|&end| end <= target)
     }
 
-    /// Expand upward at the given fold region.
     pub fn expand_up(&mut self, fold_id: usize) {
         if let Some(r) = self.regions.get_mut(fold_id) {
             if !r.can_expand_up {
@@ -327,7 +313,6 @@ impl FoldState {
         }
     }
 
-    /// Expand downward at the given fold region.
     pub fn expand_down(&mut self, fold_id: usize) {
         if let Some(r) = self.regions.get_mut(fold_id) {
             if !r.can_expand_down {
@@ -356,7 +341,6 @@ impl FoldState {
         self.rebuild();
     }
 
-    /// Expand all regions fully (no folds).
     pub fn unfold_all(&mut self) {
         for r in &mut self.regions {
             r.visible_top = r.full_range.len();
@@ -365,10 +349,8 @@ impl FoldState {
         self.rebuild();
     }
 
-    /// Ensure a specific data row is visible by expanding its containing fold region.
-    /// Returns true if a fold was expanded, false if the row was already visible.
+    /// Expand the fold hiding `data_idx`. Returns false if it was already visible.
     pub fn expose_data_row(&mut self, data_idx: usize) -> bool {
-        // Find which fold region (if any) hides this data row.
         let region_idx = self.regions.iter().position(|r| {
             if !r.is_collapsed() {
                 return false;
@@ -378,11 +360,10 @@ impl FoldState {
             (hidden_start..hidden_end).contains(&data_idx)
         });
         let Some(rid) = region_idx else {
-            return false; // Already visible
+            return false;
         };
 
-        // We want to reveal a window of (fold_expand_step + 2*fold_context) rows centered
-        // on the target, while keeping rows outside that window folded.
+        // Reveal a window centered on the target; rows outside it stay folded.
         let window = self.fold_expand_step + 2 * self.fold_context;
         let half = window / 2;
 
@@ -394,16 +375,12 @@ impl FoldState {
         let can_up = r.can_expand_up;
         let can_down = r.can_expand_down;
 
-        // Window bounds (clamped to region).
         let win_start = data_idx.saturating_sub(half).max(rs);
         let win_end = (data_idx + half + 1).min(re);
 
-        // Rows before the window that are currently hidden.
         let hidden_before_start = rs + orig_top;
         let hidden_after_end = re.saturating_sub(orig_bottom);
 
-        // Before-region: covers rs..win_start (includes original visible_top).
-        // After-region: covers win_end..re (includes original visible_bottom).
         let before_len = win_start.saturating_sub(rs);
         let after_len = re.saturating_sub(win_end);
 
@@ -412,7 +389,6 @@ impl FoldState {
 
         let mut new_regions: Vec<FoldRegion> = Vec::new();
 
-        // Before fold (if there are hidden rows before the window).
         if before_hidden > 0 && before_len > 0 {
             new_regions.push(FoldRegion {
                 full_range: rs..win_start,
@@ -423,7 +399,6 @@ impl FoldState {
             });
         }
 
-        // After fold (if there are hidden rows after the window).
         if after_hidden > 0 && after_len > 0 {
             new_regions.push(FoldRegion {
                 full_range: win_end..re,
@@ -434,8 +409,6 @@ impl FoldState {
             });
         }
 
-        // Replace the original region with the new one(s).
-        // If no new fold regions needed (entire region now visible), just remove it.
         self.regions.splice(rid..=rid, new_regions);
 
         self.rebuild();
@@ -455,14 +428,12 @@ impl FoldState {
             let visible_top_end = s + t;
             let visible_bot_start = e.saturating_sub(b);
 
-            // Visible rows before this fold region (from cursor to visible_top_end).
             if cursor < visible_top_end {
                 self.segments.push(Segment::Visible {
                     data_range: cursor..visible_top_end,
                 });
             }
 
-            // Fold separator if region is collapsed.
             if region.is_collapsed() {
                 let hidden = region.hidden_count();
                 // One expand-up click reveals everything when it fits in a step.
@@ -480,13 +451,11 @@ impl FoldState {
                 });
             }
 
-            // Move cursor past the fold to the visible bottom rows.
-            // The visible bottom rows will be emitted as part of the next
-            // iteration's "visible rows before fold" or the trailing segment.
+            // The visible bottom rows are emitted by the next iteration or the
+            // trailing segment.
             cursor = visible_bot_start;
         }
 
-        // Remaining rows after the last region.
         if cursor < self.total_data_rows {
             self.segments.push(Segment::Visible {
                 data_range: cursor..self.total_data_rows,
@@ -561,7 +530,7 @@ mod tests {
             .collect()
     }
 
-    /// Test helper: create FoldState with default fold params (context=5, expand_step=20, row_height=2).
+    /// context=5, expand_step=20, row_height=2.
     fn fold_with(rows: &[AlignedRow], hunks: &[Hunk]) -> FoldState {
         FoldState::new(rows, hunks, 5, 20, 2)
     }
@@ -623,34 +592,9 @@ mod tests {
 
     #[test]
     fn test_single_hunk_middle() {
-        // 100 rows, hunk at 40..50, so gaps 0..40 and 50..100.
-        // Gap 0..40: file-start, top_ctx=0, bot_ctx=5, len=40 > 5 → fold
-        //   visible_top=0, visible_bottom=5 → hidden = 40 - 0 - 5 = 35
-        // Gap 50..100: file-end, top_ctx=5, bot_ctx=0, len=50 > 5 → fold
-        //   visible_top=5, visible_bottom=0 → hidden = 50 - 5 - 0 = 45
+        // File-start and file-end gaps keep context only on their hunk side.
         let hunks = make_hunks(&[(40, 50)]);
         let fs = test_fold(100, &hunks);
-
-        // Expected segments:
-        // 1. Fold(0, hidden=35, up=false, down=true)
-        // 2. Visible(35..50)  — bottom 5 of gap0 + hunk
-        // 3. Fold(1, hidden=45, up=true, down=false)
-        // 4. Visible(95..100) — wait, no. Let me trace rebuild:
-        //
-        // Region 0: full=0..40, vis_top=0, vis_bot=5, hidden=35
-        //   cursor=0, visible_top_end=0+0=0, visible_bot_start=40-5=35
-        //   cursor < 0? no → no visible before fold
-        //   fold: Fold(0, 35, up=false, down=true)
-        //   cursor = 35
-        //
-        // Region 1: full=50..100, vis_top=5, vis_bot=0, hidden=45
-        //   s=50, visible_top_end=50+5=55, visible_bot_start=100-0=100
-        //   cursor=35 < 55 → Visible(35..55)
-        //   fold: Fold(1, 45, up=true, down=false)
-        //   cursor = 100
-        //
-        // After loop: cursor=100, total=100, no trailing.
-        // Total view rows: 1 + 20 + 1 + 0 = 22
 
         assert_eq!(fs.segments().len(), 3);
         assert_eq!(
@@ -676,19 +620,13 @@ mod tests {
 
     #[test]
     fn test_view_row_to_data_row_on_fold_at_start() {
-        // Same setup as test_single_hunk_middle: fold at start (rows 0..35 hidden).
-        // Segments: Fold(0,35,down) | Visible(35..55) | Fold(1,45,up)
+        // Segments: Fold(0, 35 hidden) | Visible(35..55) | Fold(1, 45 hidden)
         let hunks = make_hunks(&[(40, 50)]);
         let fs = test_fold(100, &hunks);
 
-        // View-row 0 lands on the first fold (Fold 0, expand_down).
-        // No preceding visible segment, so last_data_end=0, returns 0.saturating_sub(1) = 0.
         assert_eq!(fs.view_row_to_data_row(0, DiffMode::SideBySide), 0);
-        // View-row 1 also in the fold (frh=2).
         assert_eq!(fs.view_row_to_data_row(1, DiffMode::SideBySide), 0);
-        // View-row 2 is the first visible data row (35).
         assert_eq!(fs.view_row_to_data_row(2, DiffMode::SideBySide), 35);
-        // View-row 3 → data row 36.
         assert_eq!(fs.view_row_to_data_row(3, DiffMode::SideBySide), 36);
     }
 
@@ -697,9 +635,7 @@ mod tests {
         let hunks = make_hunks(&[(40, 50)]);
         let fs = test_fold(100, &hunks);
 
-        // Fold 1 starts at view-row 22 (2 fold + 20 visible).
-        // Preceding visible ends at data row 55, so last_data_end=55.
-        // Returns 55 - 1 = 54.
+        // The fold bar maps to the last visible row before it.
         assert_eq!(fs.view_row_to_data_row(22, DiffMode::SideBySide), 54);
     }
 
@@ -709,25 +645,20 @@ mod tests {
         let hunks = make_hunks(&[(40, 50)]);
         let fs = test_fold(100, &hunks);
 
-        // From view-row 0 (fold at start), data_row = 0.
         let data_row = fs.view_row_to_data_row(0, DiffMode::SideBySide);
         assert_eq!(data_row, 0);
-        // next_hunk from row 0 → first hunk starts at row 40 (start > 0).
         let next = next_hunk_row(&hunks, data_row);
         assert_eq!(next, Some(40));
-        // Convert back to view-row.
         let view = fs.data_to_view_row(40, DiffMode::SideBySide).unwrap();
         assert_eq!(view, 7); // fold(2) + (40-35) = 7
     }
 
     #[test]
     fn test_small_gap_not_folded() {
-        // Gap of 8 lines between two hunks. FOLD_CONTEXT=5, so 5+5=10 > 8 → no fold.
+        // An 8-row gap fits within 5 + 5 context rows.
         let hunks = make_hunks(&[(0, 10), (18, 30)]);
         let fs = test_fold(30, &hunks);
 
-        // Gaps: 10..18 (len 8, not folded), trailing 30..30 (empty).
-        // No regions, so single visible segment.
         assert_eq!(fs.segments().len(), 1);
         assert_eq!(fs.segments()[0], Segment::Visible { data_range: 0..30 });
         assert_eq!(fs.total_view_rows, 30);
@@ -738,34 +669,25 @@ mod tests {
         let hunks = make_hunks(&[(40, 50)]);
         let fs = test_fold(100, &hunks);
 
-        // Segment 0: Fold(0), height 1 (down only)
-        // Segment 1: Visible(35..55), height 20
-        // Segment 2: Fold(1), height 1 (up only)
-
-        // View row 0 → Fold expand-down (no expand-up for file-start)
         assert_eq!(
             fs.resolve_view_row(0, DiffMode::SideBySide).0,
             ResolvedRow::ExpandDown { fold_id: 0 }
         );
-        // View row 1 → still expand-down (FOLD_ROW_HEIGHT=2)
         assert_eq!(
             fs.resolve_view_row(1, DiffMode::SideBySide).0,
             ResolvedRow::ExpandDown { fold_id: 0 }
         );
 
-        // View row 2 → Data(35)
         assert_eq!(
             fs.resolve_view_row(2, DiffMode::SideBySide).0,
             ResolvedRow::Data(35)
         );
 
-        // View row 21 → Data(54)
         assert_eq!(
             fs.resolve_view_row(21, DiffMode::SideBySide).0,
             ResolvedRow::Data(54)
         );
 
-        // View row 22 → Fold expand-up (no expand-down for file-end)
         assert_eq!(
             fs.resolve_view_row(22, DiffMode::SideBySide).0,
             ResolvedRow::ExpandUp { fold_id: 1 }
@@ -777,19 +699,14 @@ mod tests {
         let hunks = make_hunks(&[(40, 50)]);
         let fs = test_fold(100, &hunks);
 
-        // Data row 0 is hidden (inside fold region 0).
         assert_eq!(fs.data_to_view_row(0, DiffMode::SideBySide), None);
 
-        // Data row 35 is first visible data row → view row 2 (after FOLD_ROW_HEIGHT=2).
         assert_eq!(fs.data_to_view_row(35, DiffMode::SideBySide), Some(2));
 
-        // Data row 45 (inside hunk) → view row 2 + (45 - 35) = 12.
         assert_eq!(fs.data_to_view_row(45, DiffMode::SideBySide), Some(12));
 
-        // Data row 55 is hidden (inside fold region 1's hidden area).
         assert_eq!(fs.data_to_view_row(55, DiffMode::SideBySide), None);
 
-        // Data row 99 is hidden.
         assert_eq!(fs.data_to_view_row(99, DiffMode::SideBySide), None);
     }
 
@@ -798,14 +715,10 @@ mod tests {
         let hunks = make_hunks(&[(40, 50)]);
         let mut fs = test_fold(100, &hunks);
 
-        // Region 1 (50..100): can_expand_up=true, visible_top=5
         let old_total = fs.total_view_rows;
         fs.expand_up(1);
-        // visible_top should increase by FOLD_EXPAND_STEP (20), from 5 to 25.
-        // Hidden was 45, now 45 - 20 = 25.
         assert_eq!(fs.total_view_rows, old_total + 20);
 
-        // Data row 55 should now be visible.
         assert!(fs.data_to_view_row(55, DiffMode::SideBySide).is_some());
     }
 
@@ -814,10 +727,8 @@ mod tests {
         let hunks = make_hunks(&[(40, 50)]);
         let mut fs = test_fold(100, &hunks);
 
-        // Region 0 (0..40): can_expand_down=true, visible_bottom=5
         let old_total = fs.total_view_rows;
         fs.expand_down(0);
-        // visible_bottom should increase by 20, from 5 to 25.
         assert_eq!(fs.total_view_rows, old_total + 20);
     }
 
@@ -826,7 +737,7 @@ mod tests {
         let hunks = make_hunks(&[(40, 50)]);
         let mut fs = test_fold(100, &hunks);
         let old_total = fs.total_view_rows;
-        fs.expand_up(0); // Region 0 is file-start, can_expand_up=false
+        fs.expand_up(0);
         assert_eq!(fs.total_view_rows, old_total);
     }
 
@@ -837,7 +748,6 @@ mod tests {
 
         fs.unfold_all();
         assert_eq!(fs.total_view_rows, 100);
-        // All data rows visible.
         for i in 0..100 {
             assert!(
                 fs.data_to_view_row(i, DiffMode::SideBySide).is_some(),
@@ -846,36 +756,15 @@ mod tests {
         }
 
         fs.fold_all();
-        assert_eq!(fs.total_view_rows, 24); // Same as initial
+        assert_eq!(fs.total_view_rows, 24);
     }
 
     #[test]
     fn test_multiple_hunks() {
-        // Two hunks with a large gap between them.
         let hunks = make_hunks(&[(10, 20), (80, 90)]);
         let fs = test_fold(100, &hunks);
 
-        // Gaps: 0..10 (file-start), 20..80 (mid, len=60), 90..100 (file-end)
-        // Region 0: 0..10, top=0, bot=5, hidden=5
-        // Region 1: 20..80, top=5, bot=5, hidden=50
-        // Region 2: 90..100, top=5, bot=0, hidden=5
-        //
-        // Rebuild trace:
-        // R0: full=0..10, vis_top=0, vis_bot=5
-        //   vis_top_end=0, vis_bot_start=5, cursor=0
-        //   Fold(0, 5, up=false, down=true) h=2
-        //   cursor=5
-        // R1: full=20..80, vis_top=5, vis_bot=5
-        //   vis_top_end=25, vis_bot_start=75, cursor=5
-        //   Visible(5..25) h=20
-        //   Fold(1, 50, up=true, down=true) h=4
-        //   cursor=75
-        // R2: full=90..100, vis_top=5, vis_bot=0
-        //   vis_top_end=95, vis_bot_start=100, cursor=75
-        //   Visible(75..95) h=20
-        //   Fold(2, 5, up=true, down=false) h=2
-        //   cursor=100
-        // Total: 2 + 20 + 4 + 20 + 2 = 48
+        // Fold(2) + Visible(5..25) + Fold with both bars(4) + Visible(75..95) + Fold(2).
 
         assert_eq!(fs.segments().len(), 5);
         assert_eq!(fs.total_view_rows, 48);
@@ -883,54 +772,23 @@ mod tests {
 
     #[test]
     fn test_expand_fully_removes_fold() {
-        // Small fold region that can be fully expanded.
         let hunks = make_hunks(&[(5, 10), (25, 30)]);
         let mut fs = test_fold(30, &hunks);
 
-        // Gap 10..25, len=15. top=5, bot=5, hidden=5.
-        // One expand_up of 20 lines → visible_top = min(25, 15-5) = 10.
-        // Now hidden = 15 - 10 - 5 = 0. Region fully expanded.
-        fs.expand_up(0); // The mid-gap region.
+        // Region 0 is the 10..25 gap; the 0..5 gap is too short to fold.
+        assert_eq!(fold_controls(&fs), vec![FoldControls::Single]);
 
-        // Find the mid-gap region's fold_id. It's the only region with can_expand_up=true
-        // and can_expand_down=true. Let's check by looking for absence of Fold segments
-        // for that region.
-        let _has_mid_fold = fs
-            .segments()
-            .iter()
-            .any(|s| matches!(s, Segment::Fold { fold_id: 0, .. }));
-        // Region 0 is actually... let me check which region index the mid gap is.
-        // Gaps: 0..5 (file-start, len=5, 0+5=5 not > 5, no region),
-        //       10..25 (mid, len=15, 5+5=10 < 15, region 0),
-        //       25..30... wait, gap after hunk 1 is 30..30 = empty.
-        // Actually: gap_starts = [0, 10, 30], gap_ends = [5, 25, 30]
-        // Gap 0: 0..5, len=5, top=0, bot=5 → 5 > 0+5=5? No. Not folded.
-        // Gap 1: 10..25, len=15, top=5, bot=5 → 15 > 10? Yes. Region 0.
-        // Gap 2: 30..30, empty.
-        // So region 0 is the mid gap.
         fs.expand_up(0);
-
-        // After full expansion, no fold separator for region 0.
-        let fold_count = fs
-            .segments()
-            .iter()
-            .filter(|s| matches!(s, Segment::Fold { .. }))
-            .count();
-        assert_eq!(fold_count, 0);
+        assert_eq!(fold_controls(&fs), vec![]);
         assert_eq!(fs.total_view_rows, 30);
     }
 
     #[test]
     fn test_adjacent_hunks_no_gap() {
-        // Two adjacent hunks with no gap.
         let hunks = make_hunks(&[(10, 20), (20, 30)]);
         let fs = test_fold(50, &hunks);
 
-        // Gaps: 0..10 (file-start), 20..20 (empty), 30..50 (file-end)
-        // R0: 0..10, top=0, bot=5, len=10>5 → fold, hidden=5
-        // R1: 30..50, top=5, bot=0, len=20>5 → fold, hidden=15
-        //
-        // Rebuild: Fold(0,h=2), Visible(5..35,h=30), Fold(1,h=2) → 3 segments
+        // Fold(2) + Visible(5..35) + Fold(2).
         assert_eq!(fs.segments().len(), 3);
         assert_eq!(fs.total_view_rows, 34);
     }
@@ -940,9 +798,6 @@ mod tests {
         let hunks = make_hunks(&[(0, 10)]);
         let fs = test_fold(50, &hunks);
 
-        // Gap 0: 0..0 (empty)
-        // Gap 1: 10..50, file-end, top=5, bot=0, len=40 > 5 → fold, hidden=35
-        // Segments: Visible(0..15), Fold(0, 35, up=true, down=false)
         assert_eq!(fs.segments().len(), 2);
         assert_eq!(fs.segments()[0], Segment::Visible { data_range: 0..15 });
     }
@@ -952,9 +807,6 @@ mod tests {
         let hunks = make_hunks(&[(40, 50)]);
         let fs = test_fold(50, &hunks);
 
-        // Gap 0: 0..40, file-start, top=0, bot=5, len=40 > 5 → fold, hidden=35
-        // Gap 1: 50..50, empty
-        // Segments: Fold(0, 35, up=false, down=true), Visible(35..50)
         assert_eq!(fs.segments().len(), 2);
         assert_eq!(fs.segments()[1], Segment::Visible { data_range: 35..50 });
     }
@@ -1142,7 +994,6 @@ mod tests {
 
     #[test]
     fn test_unified_total_tracks_fold_mutation() {
-        // Rows 0..40 context, 40..50 modified, 50..100 context.
         let spec = format!("{}{}{}", "C".repeat(40), "M".repeat(10), "C".repeat(50));
         let rows = make_aligned_rows(&spec);
         let mut fs = fold_with(&rows, &make_hunks(&[(40, 50)]));
@@ -1157,8 +1008,8 @@ mod tests {
         fs.fold_all();
         assert_eq!(fs.total_view_rows(DiffMode::Unified), 34);
 
-        // Exposing a row deep in the leading fold splits the region. The hunk
-        // stays visible, so unified is still side-by-side plus one row per modified row.
+        // Splitting the leading fold leaves the hunk visible: unified is still
+        // side-by-side plus one row per modified row.
         assert!(fs.expose_data_row(10));
         assert!(fs.data_to_view_row(10, DiffMode::Unified).is_some());
         assert_eq!(
@@ -1183,10 +1034,6 @@ mod tests {
 
     #[test]
     fn test_unified_with_active_folds() {
-        // 100 rows with a hunk at 40..50. test_fold uses context=5, expand_step=20, row_height=2.
-        // Segments: Fold(0, 35 hidden, up=false, down=true), Visible(35..55),
-        //           Fold(1, 40 hidden, up=true, down=false)
-        // Make rows: 0..40 context, 40..50 modified, 50..100 context.
         let mut rows = Vec::new();
         for i in 0..100usize {
             if (40..50).contains(&i) {
@@ -1206,43 +1053,31 @@ mod tests {
         let hunks = make_hunks(&[(40, 50)]);
         let fs = fold_with(&rows, &hunks);
 
-        // Total in SBS: fold(2) + visible(20) + fold(2) = 24 view rows.
         assert_eq!(fs.total_view_rows, 24);
 
-        // In unified, the 10 modified rows expand to 20, so visible segment = 30 view rows.
-        // Total: fold(2) + 30 + fold(2) = 34.
+        // The 10 modified rows take 20 view rows in unified.
         let total = fs.total_view_rows(DiffMode::Unified);
         assert_eq!(total, 34);
 
-        // Hidden data row (e.g., row 0) should return None.
         assert_eq!(fs.data_to_view_row(0, DiffMode::Unified), None);
 
-        // First visible data row (35) is context: view row = 2 (after fold_row_height=2).
         assert_eq!(fs.data_to_view_row(35, DiffMode::Unified), Some(2));
 
-        // Modified data row 40: context rows 35..40 = 5 view rows, so view row = 2 + 5 = 7.
         assert_eq!(fs.data_to_view_row(40, DiffMode::Unified), Some(7));
 
-        // Resolve the fold bar (view rows 0,1) — should return fold.
         let (r, _) = fs.resolve_view_row(0, DiffMode::Unified);
         assert!(matches!(r, ResolvedRow::ExpandDown { .. }));
 
-        // View row 2 = first visible data row (35).
         let (r, s) = fs.resolve_view_row(2, DiffMode::Unified);
         assert_eq!(r, ResolvedRow::Data(35));
         assert_eq!(s, UnifiedSubRow::Single);
 
-        // view_row_to_data_row on a fold bar should return nearby data row.
         let dr = fs.view_row_to_data_row(0, DiffMode::Unified);
-        // Falls back to last_data_end.saturating_sub(1) = 0 (no previous visible segment).
-        // Actually last_data_end starts at 0 and no visible segment precedes this fold.
-        // saturating_sub(1) on 0 = 0, which is a hidden row but that's the best we can do.
-        assert!(dr < 100); // just ensure no panic
+        assert!(dr < 100);
     }
 
     #[test]
     fn test_unified_data_to_view_row_hidden_returns_none() {
-        // Same setup as above — data row 10 is hidden inside a fold.
         let mut rows = Vec::new();
         for i in 0..100usize {
             if (40..50).contains(&i) {

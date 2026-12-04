@@ -33,11 +33,12 @@ impl AlignedRow {
 /// surrounding context lines.
 #[derive(Debug, Clone)]
 pub struct Hunk {
-    /// Index range into the `AlignedRow` vec for this hunk (start..end).
+    /// Index range into the `AlignedRow` vec.
     pub row_range: std::ops::Range<usize>,
 }
 
-/// Build the aligned row map from diff operations.
+/// Build the aligned row map from diff operations. Replace ops pair lines in
+/// order; the longer side's remainder becomes one-sided rows.
 pub fn build_aligned_rows(ops: &[DiffOp]) -> Vec<AlignedRow> {
     let mut rows = Vec::new();
 
@@ -69,7 +70,6 @@ pub fn build_aligned_rows(ops: &[DiffOp]) -> Vec<AlignedRow> {
                 old_range,
                 new_range,
             } => {
-                // Pair up lines where possible, then emit remaining as one-sided.
                 let mut old_iter = old_range.clone();
                 let mut new_iter = new_range.clone();
 
@@ -102,23 +102,19 @@ pub fn build_aligned_rows(ops: &[DiffOp]) -> Vec<AlignedRow> {
 /// A hunk is a maximal contiguous run of changed rows, extended by `context`
 /// equal rows on each side. Overlapping hunks are merged.
 pub fn extract_hunks(rows: &[AlignedRow], context: usize) -> Vec<Hunk> {
-    // Find contiguous changed regions, extend by context, merge overlapping.
     let mut hunks = Vec::new();
     let mut i = 0;
     while i < rows.len() {
         if rows[i].is_changed() {
-            // Find end of changed region.
             let start = i;
             while i < rows.len() && rows[i].is_changed() {
                 i += 1;
             }
             let end = i;
 
-            // Extend by context.
             let ctx_start = start.saturating_sub(context);
             let ctx_end = (end + context).min(rows.len());
 
-            // Merge with previous hunk if overlapping.
             if let Some(prev) = hunks.last_mut() {
                 let prev: &mut Hunk = prev;
                 if ctx_start <= prev.row_range.end {
@@ -138,8 +134,7 @@ pub fn extract_hunks(rows: &[AlignedRow], context: usize) -> Vec<Hunk> {
     hunks
 }
 
-/// Find the row index of the next hunk start after `current_row`.
-/// Returns `None` if there are no more hunks.
+/// Start row of the first hunk starting after `current_row`.
 pub fn next_hunk_row(hunks: &[Hunk], current_row: usize) -> Option<usize> {
     hunks
         .iter()
@@ -147,8 +142,7 @@ pub fn next_hunk_row(hunks: &[Hunk], current_row: usize) -> Option<usize> {
         .map(|h| h.row_range.start)
 }
 
-/// Find the row index of the previous hunk start before `current_row`.
-/// Returns `None` if there are no earlier hunks.
+/// Start row of the last hunk starting before `current_row`.
 pub fn prev_hunk_row(hunks: &[Hunk], current_row: usize) -> Option<usize> {
     hunks
         .iter()
@@ -181,7 +175,6 @@ mod tests {
     fn test_insertion_produces_right_only() {
         let diff = diff_lines("a\nc\n", "a\nb\nc\n");
         let rows = build_aligned_rows(&diff.ops);
-        // a(both), b(right-only), c(both)
         assert_eq!(rows.len(), 3);
         assert_eq!(
             rows[0],
@@ -212,10 +205,8 @@ mod tests {
 
     #[test]
     fn test_replace_pairs_then_leftovers() {
-        // Replace 2 old lines with 3 new lines
         let diff = diff_lines("old1\nold2\n", "new1\nnew2\nnew3\n");
         let rows = build_aligned_rows(&diff.ops);
-        // Should pair: Both(0,0), Both(1,1), RightOnly(2)
         assert_eq!(rows.len(), 3);
         assert_eq!(
             rows[0],
@@ -281,24 +272,22 @@ mod tests {
         let rows = build_aligned_rows(&diff.ops);
         let hunks = extract_hunks(&rows, 1);
         assert_eq!(hunks.len(), 1);
-        // Changed line is index 1 (b->B), with context=1: rows 0..3
+        // Changed row 1 plus context=1 on each side.
         assert_eq!(hunks[0].row_range.start, 0);
         assert_eq!(hunks[0].row_range.end, 3);
     }
 
     #[test]
     fn test_extract_hunks_merged() {
-        // Two close changes that merge with context
         let diff = diff_lines("a\nb\nc\nd\ne\n", "a\nB\nc\nD\ne\n");
         let rows = build_aligned_rows(&diff.ops);
         let hunks = extract_hunks(&rows, 1);
-        // Changes at row 1 and row 3, with context=1 they overlap → single hunk
+        // Changes at rows 1 and 3 overlap with context=1.
         assert_eq!(hunks.len(), 1);
     }
 
     #[test]
     fn test_extract_hunks_separate() {
-        // Two far-apart changes
         let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n";
         let new = "a\nB\nc\nd\ne\nf\ng\nh\nI\nj\n";
         let diff = diff_lines(old, new);
@@ -324,24 +313,19 @@ mod tests {
 
     #[test]
     fn test_context_zero_hunks() {
-        // With context=0, only changed rows form hunks (no surrounding context).
         let old = "a\nb\nc\nd\ne";
         let new = "a\nB\nc\nd\nE";
         let diff = diff_lines(old, new);
         let rows = build_aligned_rows(&diff.ops);
         let hunks = extract_hunks(&rows, 0);
-        // Two separate changes: line 2 and line 5 — should be two hunks.
         assert_eq!(hunks.len(), 2);
-        // Each hunk should be exactly 1 row (the changed row, no context).
         assert_eq!(hunks[0].row_range.len(), 1);
         assert_eq!(hunks[1].row_range.len(), 1);
     }
 
     #[test]
     fn test_extract_hunks_context_merges_close_changes() {
-        // Two changes 3 lines apart, with context=2 their windows overlap → merge.
-        // Lines: a B c d E f (changes at index 1 and 4, gap of 2 unchanged lines).
-        // Context=2: hunk1 = 0..4, hunk2 = 2..6 → overlap → merged to 0..6.
+        // Changes at rows 1 and 4: windows 0..4 and 2..6 overlap.
         let old = "a\nb\nc\nd\ne\nf";
         let new = "a\nB\nc\nd\nE\nf";
         let diff = diff_lines(old, new);
@@ -353,8 +337,6 @@ mod tests {
 
     #[test]
     fn test_extract_hunks_context_no_merge_far_apart() {
-        // Two changes far apart — should remain separate even with context.
-        // 10 lines, changes at index 1 and 8, context=2.
         let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj";
         let new = "a\nB\nc\nd\ne\nf\ng\nh\nI\nj";
         let diff = diff_lines(old, new);

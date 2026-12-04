@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 /// Default line height as a multiplier of font size when not configured.
 const DEFAULT_LINE_HEIGHT_MULT: f32 = 1.5;
 
-/// Expand a leading `~` to the user's home directory.
 fn expand_tilde(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/")
         && let Some(home) = std::env::var_os("HOME")
@@ -148,27 +147,11 @@ pub struct Keybind {
 }
 
 impl Keybind {
-    /// Check whether this keybind matches a key event.
     pub fn matches(self, key: eframe::egui::Key, modifiers: eframe::egui::Modifiers) -> bool {
         key == self.key
             && modifiers.ctrl == self.ctrl
             && modifiers.shift == self.shift
             && modifiers.alt == self.alt
-    }
-
-    /// Strict keybind match: if the keybind has modifiers, require exact match.
-    /// If the keybind has no modifiers, also require that no modifiers are pressed
-    /// (prevents "." from firing on "Ctrl+.").
-    pub fn matches_strict(
-        self,
-        key: eframe::egui::Key,
-        modifiers: eframe::egui::Modifiers,
-    ) -> bool {
-        if self.ctrl || self.shift || self.alt {
-            self.matches(key, modifiers)
-        } else {
-            key == self.key && !modifiers.any()
-        }
     }
 
     /// Format the keybind for display, optionally using nerdfont icons for arrows.
@@ -630,7 +613,6 @@ fn parse_keybind(s: &str, field_name: &str) -> Result<Keybind, String> {
     let mut shift = false;
     let mut alt = false;
 
-    // All parts except the last are modifiers.
     for &part in &parts[..parts.len() - 1] {
         match part.to_lowercase().as_str() {
             "ctrl" => ctrl = true,
@@ -677,7 +659,7 @@ fn parse_key_name(s: &str) -> Option<eframe::egui::Key> {
         "down" | "arrowdown" => Some(Key::ArrowDown),
         "left" | "arrowleft" => Some(Key::ArrowLeft),
         "right" | "arrowright" => Some(Key::ArrowRight),
-        // Single characters
+        // Punctuation
         "." | "period" => Some(Key::Period),
         "," | "comma" => Some(Key::Comma),
         ";" | "semicolon" => Some(Key::Semicolon),
@@ -690,12 +672,11 @@ fn parse_key_name(s: &str) -> Option<eframe::egui::Key> {
         "/" | "slash" => Some(Key::Slash),
         "\\" | "backslash" => Some(Key::Backslash),
         "?" => Some(Key::Questionmark),
-        // Letters (case-insensitive)
+        // Letters and digits
         s if s.len() == 1 => {
             let ch = s.chars().next()?;
             match ch {
                 'a'..='z' => {
-                    // egui::Key::A through Key::Z
                     let idx = (ch as u8) - b'a';
                     let all_keys = [
                         Key::A,
@@ -1147,21 +1128,9 @@ fn parse_kb_or(
 
 /// Returns the default config file path, respecting `XDG_CONFIG_HOME`.
 pub fn default_config_path() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        PathBuf::from(xdg)
-            .join(env!("CARGO_PKG_NAME"))
-            .join("config.toml")
-    } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home)
-            .join(".config")
-            .join(env!("CARGO_PKG_NAME"))
-            .join("config.toml")
-    } else {
-        // Last resort
-        PathBuf::from(".config")
-            .join(env!("CARGO_PKG_NAME"))
-            .join("config.toml")
-    }
+    crate::xdg::config_home()
+        .join(env!("CARGO_PKG_NAME"))
+        .join("config.toml")
 }
 
 #[cfg(test)]
@@ -1372,16 +1341,6 @@ theme = "/path/to/dracula.tmTheme"
     }
 
     #[test]
-    #[allow(unsafe_code)]
-    fn test_xdg_config_home() {
-        // SAFETY: This test runs single-threaded; no other thread reads this env var.
-        unsafe { std::env::set_var("XDG_CONFIG_HOME", "/tmp/test-xdg") };
-        let p = default_config_path();
-        assert_eq!(p, PathBuf::from("/tmp/test-xdg/revisa/config.toml"));
-        unsafe { std::env::remove_var("XDG_CONFIG_HOME") };
-    }
-
-    #[test]
     fn test_sidebar_width_zero() {
         let toml = r"
 [behavior]
@@ -1433,7 +1392,7 @@ sidebar_width = 0
     }
 
     #[test]
-    fn test_keybind_matches_strict() {
+    fn test_keybind_unmodified_rejects_ctrl() {
         use eframe::egui::{Key, Modifiers};
         let kb = Keybind {
             key: Key::Period,
@@ -1441,8 +1400,8 @@ sidebar_width = 0
             shift: false,
             alt: false,
         };
-        assert!(kb.matches_strict(Key::Period, Modifiers::NONE));
-        assert!(!kb.matches_strict(
+        assert!(kb.matches(Key::Period, Modifiers::NONE));
+        assert!(!kb.matches(
             Key::Period,
             Modifiers {
                 ctrl: true,
@@ -1457,7 +1416,7 @@ sidebar_width = 0
             shift: true,
             alt: false,
         };
-        assert!(kb2.matches_strict(
+        assert!(kb2.matches(
             Key::F,
             Modifiers {
                 ctrl: true,

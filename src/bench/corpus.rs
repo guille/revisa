@@ -28,7 +28,6 @@ const HUGE_LINES: usize = 4_500;
 /// (fancy-regex highlighting, inline word diff) rather than line counts.
 const MINIFIED: usize = 1;
 const MINIFIED_LINE_BYTES: usize = 64 * 1024;
-/// Edit percentage applied to modified files.
 const MODIFIED_EDIT_PCT: usize = 12;
 
 const SIZES: &[usize] = &[40, 100, 250, 600, 1_200];
@@ -270,12 +269,10 @@ fn gen_file(lang: Lang, rng: &mut Rng, target_lines: usize) -> Vec<String> {
 
 /// Where a modified file's edits land.
 ///
-/// Uniformly scattered edits are not what review diffs look like: ~50
-/// independent runs over a file put the first change ~2% in, so every pair
-/// has a negligible unchanged prefix. Real edits cluster into a few regions,
-/// leaving long untouched runs — which fold collapsing, hunk extraction and
-/// any per-pair work that reuses the common prefix all depend on. The cycle
-/// keeps the scattered and header shapes for pessimal coverage.
+/// Uniformly scattered edits (~50 runs per file) put the first change ~2% in;
+/// real review edits cluster, leaving the long untouched runs that folding,
+/// hunk extraction and prefix sharing depend on. The cycle keeps the
+/// scattered and header shapes for pessimal coverage.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EditShape {
     /// Edits spread uniformly over the whole file.

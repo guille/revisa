@@ -2,8 +2,7 @@
 //!
 //! The configured command (`behavior.editor`, `$VISUAL` or `$EDITOR`) may use
 //! `{file}` / `{line}` placeholders for full control. Without placeholders the
-//! file path is appended as before, and a line argument is injected for editors
-//! whose syntax is known.
+//! file path is appended, with a line argument for editors whose syntax is known.
 
 use std::path::Path;
 
@@ -238,7 +237,6 @@ mod tests {
 
     #[test]
     fn template_ignores_basename_table() {
-        // `code` would normally get `-g`; the template wins.
         assert_eq!(argv("code {file}:{line}", 3), vec!["code", "/tmp/foo.rs:3"]);
     }
 }

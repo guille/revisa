@@ -53,9 +53,9 @@ pub struct DiffViewCtx {
     pub(super) gutter_bg: egui::Color32,
     pub(super) fg_gutter_added: egui::Color32,
     pub(super) fg_gutter_removed: egui::Color32,
-    /// Computed height of the unified header bar (line_height + inner margin + stroke).
+    /// Height of the unified header bar.
     pub(super) panel_header_height: f32,
-    /// Horizontal scroll step in pixels (derived from font_size).
+    /// Horizontal scroll step in pixels.
     pub(super) h_scroll_step: f32,
     /// Vertical offset to center text within a row.
     pub(super) text_y_offset: f32,
@@ -72,7 +72,6 @@ pub struct DiffViewCtx {
 impl DiffViewCtx {
     pub fn from_settings(s: &Settings, fv: crate::app::FontVariants) -> Self {
         let bg_fold = s.colors.bg_fold.to_egui();
-        // Derive hover color: slightly brighter than fold bg.
         let bg_fold_hover = egui::Color32::from_rgb(
             s.colors.bg_fold.r.saturating_add(FOLD_HOVER_DR),
             s.colors.bg_fold.g.saturating_add(FOLD_HOVER_DG),
@@ -100,7 +99,6 @@ impl DiffViewCtx {
             panel_header_height: s.behavior.line_height + 9.0,
             // Horizontal scroll: ~5 characters per step.
             h_scroll_step: s.font.size * 0.6 * 5.0,
-            // Center text vertically in each row (refined once from actual glyph metrics).
             text_y_offset: (s.behavior.line_height - s.font.size) / 2.0,
             text_y_calibrated: false,
             font_bold: if fv.has_bold {
@@ -116,7 +114,6 @@ impl DiffViewCtx {
             font_bold_italic: if fv.has_bold_italic {
                 egui::FontFamily::Name(FONT_BOLD_ITALIC.into())
             } else if fv.has_bold {
-                // Fallback: bold without italic.
                 egui::FontFamily::Name(FONT_BOLD.into())
             } else {
                 egui::FontFamily::Monospace
@@ -191,15 +188,12 @@ fn show_inner(
     let total_rows = state.diff_cache[&state.selected_file()]
         .fold_state
         .total_view_rows(state.diff_mode);
-    // Handle keyboard and scroll input (may change selected_file).
     if handle_input_enabled {
         input::handle_input(&ctx, state, total_rows);
     }
 
-    // Drain pending mouse wheel delta (exponential approach for smooth scrolling).
     input::drain_pending_wheel(&ctx, state);
 
-    // Apply momentum scrolling.
     input::apply_momentum(&ctx, state, total_rows);
 
     // Re-check: if selected file changed during input handling and diff isn't ready, bail to loading.
@@ -232,7 +226,6 @@ fn show_inner(
                 .fold_state
                 .total_view_rows(diff_mode);
 
-            // Clamp scroll_y using the accurate rect.
             let vp_rows = state.viewport_rows().unwrap_or(30);
             state.clamp_scroll_y(total_rows, vp_rows);
 
@@ -243,7 +236,6 @@ fn show_inner(
                 state.clamp_scroll_y(total_rows, vp_rows);
             }
 
-            // Derive scroll position.
             let scroll_y_offset = state.scroll.y % line_height;
             let scroll_x = state.scroll.x;
 
@@ -252,7 +244,6 @@ fn show_inner(
                 None => None,
                 Some(Placeholder::Binary) => Some("Binary file contents not shown"),
                 Some(Placeholder::Failed) => Some("Couldn't compute this diff"),
-                // Offers a "Calculate anyway" button under the message.
                 Some(Placeholder::TooLarge(msg)) => {
                     let msg = msg.clone();
                     let is_computing = state.force_computing.contains(&selected);
@@ -322,7 +313,6 @@ fn show_inner(
             let scroll_start = scroll_row;
             let scroll_end = (scroll_start + visible_lines).min(total_rows);
 
-            // Render diff content (mode-dependent).
             let search = state.search.highlights_for(selected, diff_data);
             let search_colors = (
                 state.settings.colors.bg_search_match.to_egui(),
@@ -389,7 +379,6 @@ fn show_inner(
     // Allow scrolling until the longest line has TEXT_RIGHT_PAD of breathing room.
     state.scroll.max_x = (max_galley + TEXT_RIGHT_PAD - text_area).max(0.0);
 
-    // Render horizontal scrollbar overlay when content overflows.
     if state.scroll.max_x > 0.0
         && let Some(diff_rect) = state.diff_rect
     {
@@ -509,7 +498,6 @@ fn render_h_scrollbar(
         return;
     }
 
-    // The scrollbar track spans the full width at the bottom of diff_rect.
     let track_left = diff_rect.min.x;
     let track_right = diff_rect.max.x;
     let track_width = track_right - track_left;
@@ -522,8 +510,6 @@ fn render_h_scrollbar(
         egui::vec2(track_width, H_SCROLLBAR_HEIGHT),
     );
 
-    // Compute thumb size and position.
-    // The visible text area width determines the ratio (how much of total content is visible).
     let gutter_w = match diff_mode {
         DiffMode::SideBySide => GUTTER_WIDTH,
         DiffMode::Unified => UNIFIED_GUTTER_WIDTH,
@@ -551,18 +537,15 @@ fn render_h_scrollbar(
         egui::vec2(thumb_width, H_SCROLLBAR_HEIGHT),
     );
 
-    // Interaction: check pointer state.
     let pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
     let pointer_in_track = pointer_pos.is_some_and(|p| track_rect.contains(p));
     let pointer_in_thumb = pointer_pos.is_some_and(|p| thumb_rect.contains(p));
 
-    // Handle drag.
     let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
     let primary_pressed = ui.ctx().input(|i| i.pointer.primary_pressed());
     if state.scroll.h_scrollbar_drag {
         if primary_down {
             if let Some(pos) = pointer_pos {
-                // Map pointer x to scroll position.
                 let rel =
                     ((pos.x - track_left - thumb_width / 2.0) / thumb_max_travel).clamp(0.0, 1.0);
                 state.scroll.x = rel * max_x;
@@ -581,7 +564,6 @@ fn render_h_scrollbar(
         ui.ctx().request_repaint();
     }
 
-    // Paint.
     let painter = ui.painter();
     let is_active = state.scroll.h_scrollbar_drag || pointer_in_track;
     let track_alpha = if is_active { 80 } else { 40 };
@@ -828,14 +810,12 @@ fn render_diff_content(
                     let row = &data.aligned_rows[data_idx];
                     let y = top_left.y + visual_idx as f32 * line_height - scroll_y_offset;
 
-                    // Draw separator line between panels.
                     let sep_x = top_left.x + panel_width;
                     full_painter.line_segment(
                         [egui::pos2(sep_x, y), egui::pos2(sep_x, y + line_height)],
                         egui::Stroke::new(separator_width, vctx.fg_gutter_separator),
                     );
 
-                    // Left panel.
                     let row_matches = search.row(data_idx);
                     let lw = render_data_row(
                         &RowRenderCtx {
@@ -857,7 +837,6 @@ fn render_diff_content(
                         row_matches,
                         *search_colors,
                     );
-                    // Right panel.
                     let rw = render_data_row(
                         &RowRenderCtx {
                             painter: &right_painter,
@@ -892,7 +871,6 @@ fn render_diff_content(
         view_row += h;
     }
 
-    // Reserve space.
     ui.allocate_space(egui::vec2(full_width, content_height));
     max_galley_width
 }
@@ -972,9 +950,6 @@ fn render_diff_content_unified(
 
         match seg {
             Segment::Visible { data_range } => {
-                // Jump to the first data row reaching into the scroll window
-                // via the unified prefix sum (O(log n)) instead of walking
-                // the segment row by row every frame.
                 let seg_view_start = view_row;
                 let skip = fold_state
                     .unified_rows_before(data_range, scroll_start.saturating_sub(seg_view_start));
@@ -986,7 +961,6 @@ fn render_diff_content_unified(
                     let row_h = offsets[data_idx + 1] - offsets[data_idx];
                     let row_view_start = seg_view_start + seg_view_offset;
 
-                    // Stop if past scroll window.
                     if row_view_start >= scroll_end {
                         break;
                     }
@@ -1072,7 +1046,6 @@ fn render_diff_content_unified(
         view_row += seg_height;
     }
 
-    // Reserve space.
     ui.allocate_space(egui::vec2(full_width, content_height));
     max_galley_width
 }
@@ -1164,21 +1137,18 @@ fn render_unified_data_row(
     let (left_x, y, scroll_x) = (*left_x, *y, *scroll_x);
     let line_height = vctx.line_height;
 
-    // Background color.
     let row_bg = match (sub, row) {
         (UnifiedSubRow::Old, _) | (_, AlignedRow::LeftOnly { .. }) => vctx.bg_removed,
         (UnifiedSubRow::New, _) | (_, AlignedRow::RightOnly { .. }) => vctx.bg_added,
         _ => egui::Color32::TRANSPARENT,
     };
 
-    // Draw dual gutter background.
     let gutter_rect = egui::Rect::from_min_size(
         egui::pos2(left_x, y),
         egui::vec2(UNIFIED_GUTTER_WIDTH, line_height),
     );
     painter.rect_filled(gutter_rect, 0.0, vctx.gutter_bg);
 
-    // Draw row background (text area).
     if row_bg != egui::Color32::TRANSPARENT {
         let text_row_rect = egui::Rect::from_min_size(
             egui::pos2(left_x + UNIFIED_GUTTER_WIDTH, y),
@@ -1187,7 +1157,6 @@ fn render_unified_data_row(
         painter.rect_filled(text_row_rect, 0.0, row_bg);
     }
 
-    // Gutter separator lines (after old gutter, after new gutter).
     let old_sep_x = left_x + GUTTER_WIDTH - 1.0;
     painter.line_segment(
         [
@@ -1205,7 +1174,6 @@ fn render_unified_data_row(
         egui::Stroke::new(1.0, vctx.fg_gutter_separator),
     );
 
-    // Determine gutter foreground color based on diff type.
     let gutter_fg = match (sub, row) {
         (UnifiedSubRow::Old, _) | (_, AlignedRow::LeftOnly { .. }) => vctx.fg_gutter_removed,
         (UnifiedSubRow::New, _) | (_, AlignedRow::RightOnly { .. }) => vctx.fg_gutter_added,
@@ -1219,7 +1187,6 @@ fn render_unified_data_row(
         egui::FontId::monospace(vctx.gutter_font_size)
     };
 
-    // Old line number (left gutter).
     let old_num: Option<usize> = match (sub, row) {
         (UnifiedSubRow::New, _) | (_, AlignedRow::RightOnly { .. }) => None,
         (_, AlignedRow::Both { left_line, .. } | AlignedRow::LeftOnly { left_line }) => {
@@ -1240,7 +1207,6 @@ fn render_unified_data_row(
         );
     }
 
-    // New line number (right gutter).
     let new_num: Option<usize> = match (sub, row) {
         (UnifiedSubRow::Old, _) | (_, AlignedRow::LeftOnly { .. }) => None,
         (_, AlignedRow::Both { right_line, .. } | AlignedRow::RightOnly { right_line }) => {
@@ -1255,8 +1221,6 @@ fn render_unified_data_row(
         painter.text(pos, egui::Align2::RIGHT_CENTER, num, gutter_font, gutter_fg);
     }
 
-    // Draw syntax-highlighted text.
-    // Choose the correct styled spans and line text based on sub-row.
     let (styled, line_text, cache_side) = match (sub, row) {
         (UnifiedSubRow::New, AlignedRow::Both { right_line, .. })
         | (_, AlignedRow::RightOnly { right_line }) => (
@@ -1339,7 +1303,6 @@ fn render_data_row(
     } = rctx;
     let (left_x, y, scroll_x) = (*left_x, *y, *scroll_x);
     let line_height = vctx.line_height;
-    // Determine row background color.
     let row_bg = match (side, row) {
         (
             PanelSide::Left,
@@ -1358,12 +1321,10 @@ fn render_data_row(
         _ => vctx.bg_padding,
     };
 
-    // Draw gutter background.
     let gutter_rect =
         egui::Rect::from_min_size(egui::pos2(left_x, y), egui::vec2(GUTTER_WIDTH, line_height));
     painter.rect_filled(gutter_rect, 0.0, vctx.gutter_bg);
 
-    // Draw row background (text area only).
     if row_bg != egui::Color32::TRANSPARENT {
         let text_row_rect = egui::Rect::from_min_size(
             egui::pos2(left_x + GUTTER_WIDTH, y),
@@ -1372,14 +1333,12 @@ fn render_data_row(
         painter.rect_filled(text_row_rect, 0.0, row_bg);
     }
 
-    // Draw gutter separator line.
     let sep_x = left_x + GUTTER_WIDTH - 1.0;
     painter.line_segment(
         [egui::pos2(sep_x, y), egui::pos2(sep_x, y + line_height)],
         egui::Stroke::new(1.0, vctx.fg_gutter_separator),
     );
 
-    // Draw gutter (line number) with diff-colored foreground.
     let line_num: Option<usize> = match (side, row) {
         (
             PanelSide::Left,
@@ -1422,7 +1381,6 @@ fn render_data_row(
         );
     }
 
-    // Draw syntax-highlighted text.
     let styled = styled_rows.row(data_idx);
     if styled.is_empty() {
         0.0
@@ -1453,7 +1411,6 @@ fn render_data_row(
             egui::Color32::TRANSPARENT,
         );
 
-        // Paint search match highlights ON TOP of the galley.
         let match_side = match side {
             PanelSide::Left => crate::domain::search::MatchSide::Left,
             PanelSide::Right => crate::domain::search::MatchSide::Right,
@@ -1520,18 +1477,15 @@ fn render_fold_row(fctx: &FoldRowCtx, icon: &str, text: &str, hover_pos: Option<
         vctx,
     } = fctx;
     let (left_x, y, panel_width, fold_height) = (*left_x, *y, *panel_width, *fold_height);
-    // Background.
     let row_rect =
         egui::Rect::from_min_size(egui::pos2(left_x, y), egui::vec2(panel_width, fold_height));
     painter.rect_filled(row_rect, 0.0, vctx.bg_fold);
 
-    // Hover highlight.
     let is_hovered = hover_pos.is_some_and(|pos| row_rect.contains(pos));
     if is_hovered {
         painter.rect_filled(row_rect, 0.0, vctx.bg_fold_hover);
     }
 
-    // Dashed horizontal line at top.
     let line_y = y + 0.5;
     painter.line_segment(
         [
@@ -1541,7 +1495,6 @@ fn render_fold_row(fctx: &FoldRowCtx, icon: &str, text: &str, hover_pos: Option<
         egui::Stroke::new(1.0, vctx.fg_fold_line),
     );
 
-    // Dashed horizontal line at bottom.
     let bottom_y = y + fold_height - 0.5;
     painter.line_segment(
         [
@@ -1558,7 +1511,6 @@ fn render_fold_row(fctx: &FoldRowCtx, icon: &str, text: &str, hover_pos: Option<
     let center_x = left_x + panel_width / 2.0;
     let center_y = y + fold_height / 2.0;
 
-    // Measure the text part to position icons around it.
     let text_galley =
         painter.layout_no_wrap(format!(" {text} "), text_font.clone(), vctx.fg_fold_text);
     let text_w = text_galley.size().x;
@@ -1568,17 +1520,14 @@ fn render_fold_row(fctx: &FoldRowCtx, icon: &str, text: &str, hover_pos: Option<
     let total_w = icon_w + text_w + icon_w;
     let start_x = center_x - total_w / 2.0;
 
-    // Left icon — vertically centered.
     let icon_pos = egui::pos2(start_x, center_y - icon_galley.size().y / 2.0);
     painter.galley(
         icon_pos,
         std::sync::Arc::clone(&icon_galley),
         vctx.fg_fold_text,
     );
-    // Text — vertically centered.
     let text_pos = egui::pos2(start_x + icon_w, center_y - text_galley.size().y / 2.0);
     painter.galley(text_pos, text_galley, vctx.fg_fold_text);
-    // Right icon — vertically centered.
     let right_icon_pos = egui::pos2(
         start_x + icon_w + text_w,
         center_y - icon_galley.size().y / 2.0,
@@ -1595,7 +1544,7 @@ fn build_layout_job(
     vctx: &DiffViewCtx,
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = f32::INFINITY; // no wrapping
+    job.wrap.max_width = f32::INFINITY;
 
     for span in spans {
         let span_text = &text[span.range()];

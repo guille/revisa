@@ -60,7 +60,6 @@ pub enum RevealTarget {
 /// State for the "review complete" popup notification.
 #[derive(Default)]
 pub struct ReviewCompletePopup {
-    /// Whether the popup should be shown.
     pub show: bool,
     /// Set when user dismisses the popup; prevents re-trigger until count drops below total.
     pub dismissed: bool,
@@ -148,15 +147,11 @@ pub struct AppState {
     /// Index into `file_pairs` of the currently selected file. Private so every
     /// switch goes through a method that keeps the search highlights in sync.
     selected_file: usize,
-    /// Scroll position and momentum.
     pub scroll: ScrollState,
     /// Cached diff data per file (by index into file_pairs).
     pub diff_cache: HashMap<usize, FileDiffData>,
-    /// Shared highlighter (loaded once).
     pub highlighter: Arc<Highlighter>,
-    /// Whether the sidebar is visible.
     pub sidebar_visible: bool,
-    /// Whether the help overlay is visible.
     pub help_open: bool,
     /// Per-file diff statistics (eagerly computed at startup).
     pub diff_stats: Vec<Option<DiffStat>>,
@@ -180,23 +175,18 @@ pub struct AppState {
     bg_rx: Receiver<BgMsg>,
     /// Files still to be built in the background, shared with the load workers.
     load_queue: Arc<Mutex<LoadQueue<PairDiff>>>,
-    /// Application settings (loaded from config file).
     pub settings: crate::domain::settings::Settings,
     /// Cached diff view rendering context (derived from settings, computed once).
     pub diff_view_ctx: crate::ui::diff_view::DiffViewCtx,
-    /// Cross-frame cache of shaped line galleys; invalidated per file on diff
-    /// recompute and wholesale on display-scale changes.
     pub galley_cache: std::cell::RefCell<crate::ui::diff_view::GalleyCache>,
-    /// Header display strings for the selected file; rebuilt on selection change.
     pub header_cache: crate::ui::diff_view::HeaderCache,
-    /// Status-bar labels; rebuilt on scroll/selection/fold transitions.
     pub status_bar_cache: crate::ui::status_bar::StatusBarCache,
     /// Editor command resolved once at startup:
     /// `behavior.editor`, then `$VISUAL`, then `$EDITOR`.
     pub editor_cmd: Option<String>,
     /// Timestamp when the path was last copied to clipboard (for feedback indicator).
     pub copied_at: Option<std::time::Instant>,
-    /// Cached visible file count (invalidated on exclusion change).
+    /// Cached visible file count.
     pub cached_visible_count: usize,
     /// Cached number of reviewed files (excluding excluded dirs).
     pub cached_reviewed_count: usize,
@@ -204,9 +194,7 @@ pub struct AppState {
     pub cached_total_added: usize,
     /// Cached total lines deleted across all files.
     pub cached_total_deleted: usize,
-    /// Current diff display mode (side-by-side or unified).
     pub diff_mode: crate::domain::fold::DiffMode,
-    /// Review-complete popup state.
     pub review_complete: ReviewCompletePopup,
     /// Search state for Ctrl+F find-in-diff.
     pub search: crate::domain::search::SearchState,
@@ -448,7 +436,6 @@ impl AppState {
                     crate::timeline::landed(idx);
                     had_new = true;
                     self.load_queue().landed(idx);
-                    // Don't cache results for excluded files.
                     if !self.is_file_excluded(idx) {
                         // Never rendered before, so it has no galleys to invalidate.
                         self.diff_cache.insert(idx, data);
@@ -513,11 +500,9 @@ impl AppState {
 
     /// Dispatch a search to the background thread pool.
     ///
-    /// Only one search runs at a time: overlapping passes would each do whole-corpus
-    /// work only for all but the last to be discarded, and the last to finish could
-    /// have snapshotted fewer files. If a search is already
-    /// in flight this arms the pending deadline instead, and the collect step in
-    /// `poll_background` picks it up as soon as the in-flight one lands.
+    /// Single-flight: overlapping passes would mostly be discarded, and the last
+    /// to finish could have snapshotted fewer files. While one is in flight this
+    /// arms the pending deadline instead, for `poll_background` to pick up.
     pub fn dispatch_background_search(&mut self) {
         use crate::domain::search::{FileMatches, SearchableFileData};
 
@@ -629,7 +614,6 @@ impl AppState {
             .files()
             .filter(|&i| self.review_state.is_reviewed(i))
             .count();
-        // Recompute aggregate diff stats for visible (non-excluded) files.
         let mut added = 0usize;
         let mut deleted = 0usize;
         for (i, stat) in self.diff_stats.iter().enumerate() {
@@ -658,7 +642,6 @@ impl AppState {
     pub fn open_in_editor(&self) {
         let pair = self.selected_pair();
         let Some(file_path) = pair.right_path.as_ref() else {
-            // Deleted file — nothing useful to open.
             return;
         };
 
@@ -811,7 +794,7 @@ impl AppState {
         }
     }
 
-    /// Current top visible row index (derived from scroll_y).
+    /// Current top visible row index.
     pub fn scroll_row(&self) -> usize {
         (self.scroll.y / self.settings.behavior.line_height) as usize
     }
@@ -858,7 +841,6 @@ impl AppState {
     }
 
     /// Clamp scroll_y to valid range for current file.
-    /// `viewport_rows` is the number of fully visible rows in the viewport.
     pub fn clamp_scroll_y(&mut self, total_rows: usize, viewport_rows: usize) {
         let last_start_row = total_rows.saturating_sub(viewport_rows);
         let max_y = last_start_row as f32 * self.settings.behavior.line_height;
@@ -910,7 +892,6 @@ impl AppState {
     /// Exclude a directory (hides all files under it, frees their diff cache).
     /// Returns `false` if excluding would hide all files (operation rejected).
     pub fn exclude_dir(&mut self, dir: &std::path::Path) -> bool {
-        // Check that at least one file would remain visible.
         let would_remain = self.file_pairs.iter().enumerate().any(|(i, _)| {
             !self.is_file_excluded(i) && !self.file_pairs[i].relative_path.starts_with(dir)
         });
@@ -925,7 +906,6 @@ impl AppState {
             self.diff_cache.remove(&i);
         }
         self.search.forget_files(|f| self.tree.is_excluded(f));
-        // If currently selected file is now excluded, select next visible.
         if self.is_file_excluded(self.selected_file) {
             self.select_next_file();
         }
@@ -1367,7 +1347,6 @@ mod tests {
     #[test]
     fn exclude_dir_evicts_diff_cache() {
         let mut s = make_state(&["src/a.rs", "b.rs"]);
-        // Fake a cache entry
         s.diff_cache.insert(
             0,
             crate::app::FileDiffData {

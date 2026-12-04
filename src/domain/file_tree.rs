@@ -2,48 +2,35 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-/// A node in the file tree. Either a directory (with children) or a file (leaf).
 #[derive(Debug)]
 enum TreeNode {
     Dir {
-        /// Directory name (just the component, not full path).
         name: OsString,
-        /// Children sorted by name, with directories and files interleaved.
         children: Vec<TreeNode>,
-        /// Whether this directory is expanded in the UI.
         expanded: bool,
     },
     File {
-        /// File name (just the component).
         name: OsString,
-        /// Index into the flat `file_pairs` list.
         file_idx: usize,
     },
 }
 
-/// A flattened entry for rendering — one per visible row in the sidebar.
+/// One visible sidebar row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlatEntry {
     /// Indentation depth (0 = root level).
     pub depth: usize,
-    /// The content of this row.
     pub kind: FlatEntryKind,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FlatEntryKind {
     Dir(FlatDir),
-    File {
-        /// File name (just the basename).
-        name: String,
-        /// Index into `file_pairs`.
-        file_idx: usize,
-    },
+    File { name: String, file_idx: usize },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlatDir {
-    /// Directory name.
     pub name: String,
     /// Child indices from the root, for [`FileTree::toggle_dir`].
     pub path: Vec<usize>,
@@ -59,7 +46,6 @@ pub struct FileTree {
     roots: Vec<TreeNode>,
     excluded: Vec<bool>,
     rows: Vec<FlatEntry>,
-    /// Every file in display order, collapsed or excluded alike.
     order: Vec<usize>,
 }
 
@@ -129,7 +115,7 @@ impl FileTree {
         files.iter().copied().filter(|&f| !self.excluded[f])
     }
 
-    /// Collapse or expand the directory at `path` (child indices from the root).
+    /// Collapse or expand the directory at `path`.
     pub fn toggle_dir(&mut self, path: &[usize]) {
         toggle_dir(&mut self.roots, path);
         self.rebuild();
@@ -159,14 +145,11 @@ struct TreeKey {
     is_file: bool,
 }
 
-/// Intermediate builder for constructing the tree.
 enum DirBuilder {
     Dir(BTreeMap<TreeKey, DirBuilder>),
     Leaf(usize),
 }
 
-/// Build a tree from flat file paths.
-/// Each path component becomes a directory node; the final component is a file leaf.
 fn build_tree(paths: &[&Path]) -> Vec<TreeNode> {
     let mut root: BTreeMap<TreeKey, DirBuilder> = BTreeMap::new();
     for (file_idx, path) in paths.iter().enumerate() {
@@ -295,7 +278,6 @@ fn collect_files(nodes: &[TreeNode], order: &mut Vec<usize>) {
     }
 }
 
-/// Toggle the expanded state of a directory node at the given path.
 fn toggle_dir(roots: &mut [TreeNode], path: &[usize]) {
     if path.is_empty() {
         return;

@@ -5,13 +5,11 @@ use syntect::parsing::SyntaxSet;
 /// ships with a syntect version whose binary dumps are compatible with ours.
 pub const BAT_SYNTAXES_ENABLED: bool = false;
 
-/// Bundled syntax set, checked into the repo at assets/bundled_syntaxes.bin.
 static BUNDLED_SYNTAXES: &[u8] = include_bytes!("../../assets/bundled_syntaxes.bin");
 
-/// A simple hash of the bundled blob, used for cache invalidation.
-/// When the bundled set changes, user caches built from a different base are stale.
+/// Identifies the bundled set a user cache was built from.
 fn bundled_hash() -> u64 {
-    // FNV-1a hash — no extra dependencies needed.
+    // FNV-1a.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &byte in BUNDLED_SYNTAXES {
         hash ^= byte as u64;
@@ -37,7 +35,6 @@ fn cache_meta_path() -> PathBuf {
     cache_dir().join("syntaxes.meta")
 }
 
-/// Load the bundled (embedded) syntax set.
 pub fn load_bundled_syntaxes() -> SyntaxSet {
     syntect::dumps::from_binary(BUNDLED_SYNTAXES)
 }
@@ -69,9 +66,7 @@ fn bat_cache_dir() -> PathBuf {
     if let Ok(p) = std::env::var("BAT_CACHE_PATH") {
         return PathBuf::from(p);
     }
-    let base =
-        std::env::var("XDG_CACHE_HOME").map_or_else(|_| home_dir().join(".cache"), PathBuf::from);
-    base.join("bat")
+    crate::xdg::cache_home().join("bat")
 }
 
 /// Build the user's syntax cache from the bundled set + user extras.
@@ -81,17 +76,13 @@ fn bat_cache_dir() -> PathBuf {
 /// 2. Bat's syntax cache (currently disabled, see [`BAT_SYNTAXES_ENABLED`])
 /// 3. User's `.sublime-syntax` files from `syntaxes_dir` (highest priority)
 ///
-/// The compiled cache is written to [`syntax_cache_path()`], unless it would add
-/// nothing to the bundled set.
-///
-/// Returns how many syntaxes the cache adds beyond the bundled set; zero means
-/// nothing was written.
+/// Writes the cache to [`syntax_cache_path()`] and returns how many syntaxes it
+/// adds beyond the bundled set; zero means nothing was written.
 pub fn build_syntax_cache(syntaxes_dir: &Path) -> Result<usize, String> {
     let bundled = load_bundled_syntaxes();
     let base_count = bundled.syntaxes().len();
     let mut builder = bundled.into_builder();
 
-    // Layer bat's syntaxes on top of bundled (if available).
     if let Some(bat_ss) = load_bat_syntaxes() {
         let bat_count = bat_ss.syntaxes().len();
         for syntax in bat_ss.into_builder().syntaxes().to_vec() {
@@ -131,7 +122,6 @@ pub fn build_syntax_cache(syntaxes_dir: &Path) -> Result<usize, String> {
     syntect::dumps::dump_to_file(&syntax_set, &cache_path)
         .map_err(|e| format!("failed to write cache to {}: {e}", cache_path.display()))?;
 
-    // Write sidecar with the hash of the bundled blob this cache was built from.
     let _ = std::fs::write(cache_meta_path(), bundled_hash().to_string());
 
     Ok(extras)
@@ -139,8 +129,6 @@ pub fn build_syntax_cache(syntaxes_dir: &Path) -> Result<usize, String> {
 
 /// Build the bundled syntax cache from source `.sublime-syntax` files.
 /// Writes to `assets/bundled_syntaxes.bin` in the project root.
-///
-/// This is a maintainer-only command, not shipped in release builds.
 #[cfg(feature = "dev-tools")]
 pub fn build_bundled_cache(syntaxes_dir: &Path) -> Result<usize, String> {
     use syntect::parsing::SyntaxSetBuilder;
@@ -185,7 +173,6 @@ pub fn load_syntax_cache() -> Option<SyntaxSet> {
         return None;
     }
 
-    // Check if the cache was built from the current bundled base.
     if let Ok(meta) = std::fs::read_to_string(cache_meta_path())
         && let Ok(stored_hash) = meta.trim().parse::<u64>()
         && stored_hash != bundled_hash()
@@ -206,17 +193,9 @@ pub fn load_syntax_cache() -> Option<SyntaxSet> {
 }
 
 fn config_dir() -> PathBuf {
-    std::env::var("XDG_CONFIG_HOME")
-        .map_or_else(|_| home_dir().join(".config"), PathBuf::from)
-        .join(env!("CARGO_PKG_NAME"))
+    crate::xdg::config_home().join(env!("CARGO_PKG_NAME"))
 }
 
 fn cache_dir() -> PathBuf {
-    std::env::var("XDG_CACHE_HOME")
-        .map_or_else(|_| home_dir().join(".cache"), PathBuf::from)
-        .join(env!("CARGO_PKG_NAME"))
-}
-
-fn home_dir() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string()))
+    crate::xdg::cache_home().join(env!("CARGO_PKG_NAME"))
 }
