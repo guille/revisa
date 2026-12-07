@@ -164,11 +164,11 @@ fn assert_uniform_pitch(harness: &Harness<'_, AppState>, pitch: f32, context: &s
     }
 }
 
-/// 20px rows (egui's interact height) until the font outgrows them, plus 3px
+/// 20px rows (egui's interact height) until the font outgrows them, plus 4px
 /// spacing.
 #[test]
 fn row_pitch_follows_font_size() {
-    for (size, pitch) in [(9.0, 23.0), (14.0, 23.0), (28.0, 34.0)] {
+    for (size, pitch) in [(9.0, 24.0), (14.0, 24.0), (28.0, 35.0)] {
         let (_dir, mut state) = fixture();
         state.settings.font.size = size;
         let harness = harness(state, crate::ui::file_list::show);
@@ -184,7 +184,7 @@ fn rows_too_tall_for_their_slot_stay_in_place() {
     let pitch = label_top(&harness, "new.rs") - label_top(&harness, "lib.rs");
     let mut fonts = egui::FontDefinitions::default();
     for data in fonts.font_data.values_mut() {
-        std::sync::Arc::make_mut(data).tweak.scale = 1.6;
+        std::sync::Arc::make_mut(data).tweak.scale = 2.0;
     }
     fonts
         .families

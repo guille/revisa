@@ -588,7 +588,7 @@ fn highlighted_layout(
     normal_color: egui::Color32,
     highlight_color: egui::Color32,
 ) -> egui::text::LayoutJob {
-    use egui::text::{LayoutJob, LayoutSection};
+    use egui::text::{ByteIndex, LayoutJob, LayoutSection};
     use egui::{FontId, TextFormat};
 
     let mut job = LayoutJob {
@@ -629,23 +629,20 @@ fn highlighted_layout(
             let next_len = text[i..].chars().next().map_or(1, char::len_utf8);
             i += next_len;
         }
-        job.sections.push(LayoutSection {
-            leading_space: 0.0,
-            byte_range: eframe::egui::text::ByteIndex(start)..eframe::egui::text::ByteIndex(i),
-            format: if is_match {
-                highlight_fmt.clone()
-            } else {
-                normal_fmt.clone()
-            },
-        });
+        let format = if is_match {
+            &highlight_fmt
+        } else {
+            &normal_fmt
+        };
+        job.sections.push(LayoutSection::new(
+            ByteIndex(start)..ByteIndex(i),
+            format.clone(),
+        ));
     }
 
     if job.sections.is_empty() {
-        job.sections.push(LayoutSection {
-            leading_space: 0.0,
-            byte_range: eframe::egui::text::ByteIndex(0)..eframe::egui::text::ByteIndex(0),
-            format: normal_fmt,
-        });
+        job.sections
+            .push(LayoutSection::new(ByteIndex(0)..ByteIndex(0), normal_fmt));
     }
 
     job
